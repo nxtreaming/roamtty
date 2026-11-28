@@ -1130,6 +1130,117 @@ class VoiceConnectionRegistryTest {
         scope.cancel()
     }
 
+    @Test fun codexBackendResolvesThreadSkipsAntigravityMicAndReusesOpusPipeline() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val stream = PipedRemoteStream()
+        val readyLatch = CountDownLatch(1)
+        val audio = FakeAudioBackend()
+        val runScripts = CopyOnWriteArrayList<String>()
+        var openedCommand = ""
+
+        val remote = object : RemoteHost {
+            override suspend fun probePlugins(): Set<HostPlugin>? = null
+            override suspend fun probeDesktop(): HostDesktop = HostDesktop("no", "Darwin arm64", "roamtty-desktop 0.9.9 proto 1")
+            override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
+                runScripts += script
+                if ("@roamtty_session" in script) {
+                    onLine("01a2-codex-tid|/Users/v/work/app")
+                }
+                return 0
+            }
+            override suspend fun runCommand(command: String, timeoutMs: Long, onLine: (String) -> Unit): Int = 0
+            override suspend fun openStream(command: String): RemoteStream {
+                openedCommand = command
+                stream.sendLine("""{"proto":1,"ver":"0.9.9","os":"macos","mode":"voice","mic_port":0,"session":"sess-codex","resume_token":"tok-c","codecs":["opus","pcm16"]}""")
+                return stream
+            }
+        }
+        val conn = VoiceConnection(
+            host = testHost(),
+            sessionId = "s-codex",
+            scope = scope,
+            password = "",
+            passphrase = "",
+            tmuxSessions = { listOf("roamtty-1") },
+            onReady = { _, port ->
+                assertEquals(0, port)
+                readyLatch.countDown()
+                VoiceReadyOutcome.INJECTED
+            },
+            onEnded = {},
+            transport = fakeTransport(remote),
+            engineFactory = { _, _, _, _, _, _ -> audio },
+            shutdownGraceMs = 80L,
+            mainDispatcher = Dispatchers.Unconfined,
+            backend = VoiceBackend.CODEX,
+            ownerTmuxSession = "roamtty-1",
+        )
+        conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER)
+        assertTrue(readyLatch.await(3, TimeUnit.SECONDS))
+        assertTrue("expected --backend codex in $openedCommand", "--backend codex" in openedCommand)
+        assertTrue("expected --codex-thread in $openedCommand", "--codex-thread 01a2-codex-tid" in openedCommand)
+        assertTrue("expected --codex-cwd in $openedCommand", "--codex-cwd '/Users/v/work/app'" in openedCommand)
+        assertFalse("codex must not pass --port: $openedCommand", "--port" in openedCommand)
+        assertNull("codex must not expose an active ANTIGRAVITY_MIC port", conn.micPort)
+        assertTrue("codex must never inject ANTIGRAVITY_MIC", runScripts.none { "ANTIGRAVITY_MIC" in it || "voice-mic" in it })
+
+        conn.hangup()
+        assertTrue(stream.shutdownReceived.await(2, TimeUnit.SECONDS))
+        stream.closeServerStdout(0)
+        delay(80)
+        assertTrue("codex hangup must never clear ANTIGRAVITY_MIC", runScripts.none { "ANTIGRAVITY_MIC" in it || "voice-mic" in it })
+        scope.cancel()
+    }
+
+    @Test fun codexBackendUpgradesWhenLegacyPluginIgnoresBackendFlagAndReturnsNonZeroMicPort() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val firstStream = PipedRemoteStream()
+        val secondStream = PipedRemoteStream()
+        val readyLatch = CountDownLatch(1)
+        val installCount = AtomicInteger(0)
+        var openCount = 0
+
+        val remote = object : RemoteHost {
+            override suspend fun probePlugins(): Set<HostPlugin>? = null
+            override suspend fun probeDesktop(): HostDesktop = HostDesktop("no", "Darwin arm64", "roamtty-desktop 0.9.9 proto 1")
+            override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int = 0
+            override suspend fun runCommand(command: String, timeoutMs: Long, onLine: (String) -> Unit): Int = 0
+            override suspend fun openStream(command: String): RemoteStream = if (openCount++ == 0) {
+                firstStream.sendLine("""{"proto":1,"ver":"0.9.9","os":"macos","mode":"voice","mic_port":24713,"session":"old","resume_token":"t","codecs":["opus"]}""")
+                firstStream
+            } else {
+                secondStream.sendLine("""{"proto":1,"ver":"0.9.9","os":"macos","mode":"voice","mic_port":0,"session":"new","resume_token":"t","codecs":["opus"]}""")
+                secondStream
+            }
+        }
+        val conn = VoiceConnection(
+            host = testHost(),
+            sessionId = "s-codex-upgrade",
+            scope = scope,
+            password = "",
+            passphrase = "",
+            tmuxSessions = { emptyList() },
+            onReady = { _, port ->
+                assertEquals(0, port)
+                readyLatch.countDown()
+                VoiceReadyOutcome.INJECTED
+            },
+            onEnded = {},
+            transport = fakeTransport(remote, onInstall = { installCount.incrementAndGet(); null }),
+            engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend() },
+            shutdownGraceMs = 80L,
+            mainDispatcher = Dispatchers.Unconfined,
+            backend = VoiceBackend.CODEX,
+        )
+        conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER)
+        assertTrue(readyLatch.await(3, TimeUnit.SECONDS))
+        assertEquals(1, installCount.get())
+        assertEquals(2, openCount)
+        conn.hangup()
+        secondStream.closeServerStdout(0)
+        scope.cancel()
+    }
+
     private fun fakeTransport(
         remote: RemoteHost,
         onInstall: suspend () -> String? = { null },

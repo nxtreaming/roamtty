@@ -155,6 +155,8 @@ internal class VoiceConnection(
     private val noStreamHintDelayMs: Long = VoiceRemoteStreamTracker.NO_STREAM_HINT_DELAY_MS,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    val backend: VoiceBackend = VoiceBackend.AGY,
+    private val ownerTmuxSession: String? = null,
 ) {
     constructor(
         host: Host,
@@ -168,6 +170,8 @@ internal class VoiceConnection(
         onEnded: (VoiceConnection) -> Unit,
         onNotice: (String) -> Unit = {},
         isCurrentOwner: () -> Boolean = { true },
+        backend: VoiceBackend = VoiceBackend.AGY,
+        ownerTmuxSession: String? = null,
     ) : this(
         host = host,
         sessionId = sessionId,
@@ -191,6 +195,8 @@ internal class VoiceConnection(
                 onRouteChanged = onRouteChanged,
             )
         },
+        backend = backend,
+        ownerTmuxSession = ownerTmuxSession,
     )
 
     /** Per-stream SSH write queue with real-time `MIC_AUDIO` cap (dropping oldest mic chunk) and shutdown coordination. */
@@ -528,8 +534,11 @@ internal class VoiceConnection(
                     !closing && active && !mutableUi.value.resuming && !streamTracker.hadAnyStream
                 }
                 if (shouldWarn) {
-                    Log.i(TAG, "${host.name}: no agy audio stream detected after ${noStreamHintDelayMs}ms")
-                    onNotice(tr("未检测到 agy 语音流，请查看终端状态"))
+                    Log.i(TAG, "${host.name}: no ${backend.cliValue} audio stream detected after ${noStreamHintDelayMs}ms")
+                    onNotice(
+                        if (backend == VoiceBackend.CODEX) tr("未检测到 Codex 语音流，请查看终端状态")
+                        else tr("未检测到 agy 语音流，请查看终端状态")
+                    )
                 }
             }
         }
@@ -538,10 +547,12 @@ internal class VoiceConnection(
     private fun finishFromRemote(reason: VoiceRemoteEndReason) {
         if (closing || !active) return
         val notice = when (reason) {
-            VoiceRemoteEndReason.ABORTED_EARLY -> tr("agy 语音已中断，请查看终端输出")
+            VoiceRemoteEndReason.ABORTED_EARLY ->
+                if (backend == VoiceBackend.CODEX) tr("Codex 语音已中断，请查看终端输出")
+                else tr("agy 语音已中断，请查看终端输出")
             VoiceRemoteEndReason.ENDED -> tr("通话已结束")
         }
-        Log.i(TAG, "${host.name}: remote agy streams closed ($reason), auto-ending live call")
+        Log.i(TAG, "${host.name}: remote ${backend.cliValue} streams closed ($reason), auto-ending live call")
         if (hangupInternal(keepFailure = false)) {
             onNotice(notice)
         }
@@ -669,6 +680,9 @@ internal class VoiceConnection(
         val target = transport.targetFor(probe.uname)
             ?: return Outcome.Failed(tr("暂不支持这台主机的系统"))
         windowsHost = target.first.startsWith("windows-")
+        if (backend == VoiceBackend.CODEX && windowsHost) {
+            return Outcome.Failed(tr("Codex 语音目前仅支持 macOS / Linux 主机"))
+        }
         // Pure voice mode installs headless: skips OpenH264 download and GUI/LaunchAgent/service setup.
         var installedThisAttempt = false
         if (probe.version != transport.manifestVersion) {
@@ -678,10 +692,16 @@ internal class VoiceConnection(
             installedThisAttempt = true
             transport.markDesktopPluginInstalled(host)
         }
+        val (codexThread, codexCwd) = if (backend == VoiceBackend.CODEX && remoteSessionId.isNullOrEmpty()) {
+            resolveCodexTarget(remote)
+        } else {
+            null to null
+        }
+        if (closing) return Outcome.Closed
         var tries = 0
         while (!closing && tries++ < 3) {
             dispatch(VoiceEvent.StepChanged(VoiceStep.START))
-            val s = remote.openStream(voiceCommand()) ?: return Outcome.Dropped()
+            val s = remote.openStream(voiceCommand(codexThread, codexCwd)) ?: return Outcome.Dropped()
             stream = s
             dispatch(VoiceEvent.StepChanged(VoiceStep.HANDSHAKE))
             val first = readHandshake(s)
@@ -700,7 +720,7 @@ internal class VoiceConnection(
                 return if (s.closed && status != null) Outcome.Failed(voiceStartExitMessage(status))
                 else Outcome.Dropped()
             }
-            when (val start = VoiceProtocol.parseStart(first.line)) {
+            when (val start = VoiceProtocol.parseStart(first.line, backend)) {
                 is VoiceStart.Failed -> {
                     s.close()
                     when (start.code) {
@@ -714,13 +734,26 @@ internal class VoiceConnection(
                             installedThisAttempt = true
                             transport.markDesktopPluginInstalled(host)
                         }
+                        "codex_voice_failed" -> return Outcome.Failed(trf("Codex 语音启动失败：%s", start.detail ?: start.code))
                         else -> return Outcome.Failed(trf("语音插件出错：%s", start.detail ?: start.code))
                     }
                 }
                 is VoiceStart.Ready -> {
+                    if (backend == VoiceBackend.CODEX && start.hello.micPort != 0) {
+                        s.close()
+                        if (!installedThisAttempt) {
+                            dispatch(VoiceEvent.StepChanged(VoiceStep.INSTALL))
+                            val failure = transport.install(remote, target.first, target.second, ::line)
+                            if (failure != null) return Outcome.Failed(failure)
+                            installedThisAttempt = true
+                            transport.markDesktopPluginInstalled(host)
+                            continue
+                        }
+                        return Outcome.Failed(tr("主机插件版本过旧，不支持 Codex 语音，请更新插件"))
+                    }
                     transport.markDesktopPluginInstalled(host)
                     val result = runStream(remote, s, start.hello, mode)
-                    if (closing && cleanedEnv.compareAndSet(false, true) && isCurrentOwner()) {
+                    if (backend == VoiceBackend.AGY && closing && cleanedEnv.compareAndSet(false, true) && isCurrentOwner()) {
                         withContext(NonCancellable) {
                             withTimeoutOrNull(2_000) {
                                 runCatching { VoiceEnvironment.clear(remote, windowsHost, tmuxSessions()) }
@@ -734,13 +767,36 @@ internal class VoiceConnection(
         return if (closing) Outcome.Closed else Outcome.Failed(tr("语音插件启动失败"))
     }
 
-    private fun voiceCommand(): String {
+    private suspend fun resolveCodexTarget(remote: RemoteHost): Pair<String?, String?> {
+        val tmuxName = ownerTmuxSession?.takeIf { it.isNotBlank() } ?: return null to null
+        val safe = Tmux.sanitizeSessionName(tmuxName)
+        var lineOut: String? = null
+        val script = "${Tmux.PATH_SETUP}\ntmux -u display-message -p -t '=$safe:' '#{@roamtty_session}|#{pane_current_path}' 2>/dev/null || true\n"
+        try {
+            remote.run(script, 4_000) { l -> if (lineOut == null && l.isNotEmpty()) lineOut = l }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null to null
+        }
+        val raw = lineOut ?: return null to null
+        val sep = raw.indexOf('|')
+        if (sep < 0) return raw.trim().ifEmpty { null } to null
+        val tid = raw.substring(0, sep).trim().ifEmpty { null }
+        val cwd = raw.substring(sep + 1).trim().ifEmpty { null }
+        return tid to cwd
+    }
+
+    private fun voiceCommand(codexThread: String? = null, codexCwd: String? = null): String {
         val args = VoiceProtocol.voiceArgs(
             proto = VoiceProtocol.PROTO_VERSION,
-            port = VoiceProtocol.DEFAULT_MIC_PORT,
+            port = if (backend == VoiceBackend.AGY) VoiceProtocol.DEFAULT_MIC_PORT else null,
             resumeSession = remoteSessionId,
             resumeToken = resumeToken,
             idleTimeoutSec = VoiceProtocol.DEFAULT_IDLE_TIMEOUT_SEC,
+            backend = backend,
+            codexThread = codexThread,
+            codexCwd = codexCwd,
         )
         return if (windowsHost) WindowsDesktop.voiceCommand(args)
         else "\"\$HOME/.roamtty/bin/roamtty-desktop\" voice $args"
@@ -754,7 +810,7 @@ internal class VoiceConnection(
         }
         remoteSessionId = hello.session.ifEmpty { remoteSessionId }
         resumeToken = hello.resumeToken.ifEmpty { resumeToken }
-        activeMicPort = hello.micPort
+        activeMicPort = hello.micPort.takeIf { backend == VoiceBackend.AGY && it > 0 }
 
         val active = ActiveStream(s)
         activeStream = active
@@ -775,9 +831,11 @@ internal class VoiceConnection(
             startUdp(hello)
             if (closing) return Outcome.Closed
 
-            // Inject ANTIGRAVITY_MIC into ~/.roamtty/agy (or Windows agy.ps1) and tmux/psmux sessions before sending F6.
-            VoiceEnvironment.inject(remote, windowsHost, hello.micPort, tmuxSessions())
-            if (closing) return Outcome.Closed
+            if (backend == VoiceBackend.AGY) {
+                // Inject ANTIGRAVITY_MIC into ~/.roamtty/agy (or Windows agy.ps1) and tmux/psmux sessions before sending F6.
+                VoiceEnvironment.inject(remote, windowsHost, hello.micPort, tmuxSessions())
+                if (closing) return Outcome.Closed
+            }
 
             // Refresh Bluetooth availability and enter MODE_IN_COMMUNICATION + communication routing right before
             // triggering F6 so any superseded call has already finished tearing down its Bluetooth SCO/BLE route.
@@ -803,7 +861,11 @@ internal class VoiceConnection(
                         return Outcome.Closed
                     }
                     VoiceReadyOutcome.AGY_EXITED -> {
-                        val msg = tr("当前终端已退出 agy，已取消语音连接")
+                        val msg = if (backend == VoiceBackend.CODEX) {
+                            tr("当前终端已退出 Codex，已取消语音连接")
+                        } else {
+                            tr("当前终端已退出 agy，已取消语音连接")
+                        }
                         fatalFailure = msg
                         closingFlag.set(true)
                         closing = true

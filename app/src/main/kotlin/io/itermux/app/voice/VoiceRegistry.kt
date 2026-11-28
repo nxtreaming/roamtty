@@ -3,6 +3,7 @@ package io.itermux.app.voice
 import io.itermux.app.ItermuxApp
 import io.itermux.app.data.Host
 import io.itermux.desktop.AudioRoute
+import io.itermux.desktop.VoiceBackend
 import io.itermux.desktop.VoiceCallPhase
 import io.itermux.desktop.VoiceMode
 import kotlinx.coroutines.CoroutineScope
@@ -28,11 +29,11 @@ internal data class VoiceNotice(val hostId: String, val sessionId: String, val m
  * keyed by host id while enforcing at most one live voice call across the entire app so Android's
  * communication audio route and microphone never overlap between sessions or hosts.
  */
-internal class VoiceRegistry(
+internal class VoiceRegistry private constructor(
     private val scope: CoroutineScope,
     private val tmuxSessionsForHost: (String) -> List<String>,
     private val onChange: () -> Unit,
-    private val connectionFactory: (
+    private val fullConnectionFactory: (
         host: Host,
         sessionId: String,
         password: String,
@@ -42,8 +43,34 @@ internal class VoiceRegistry(
         onEnded: (VoiceConnection) -> Unit,
         onNotice: (String) -> Unit,
         isCurrentOwner: () -> Boolean,
+        backend: VoiceBackend,
+        ownerTmuxSession: String?,
     ) -> VoiceConnection,
 ) {
+    constructor(
+        scope: CoroutineScope,
+        tmuxSessionsForHost: (String) -> List<String>,
+        onChange: () -> Unit,
+        connectionFactory: (
+            host: Host,
+            sessionId: String,
+            password: String,
+            passphrase: String,
+            tmuxSessions: () -> List<String>,
+            onReady: (VoiceMode, Int) -> VoiceReadyOutcome,
+            onEnded: (VoiceConnection) -> Unit,
+            onNotice: (String) -> Unit,
+            isCurrentOwner: () -> Boolean,
+        ) -> VoiceConnection,
+    ) : this(
+        scope = scope,
+        tmuxSessionsForHost = tmuxSessionsForHost,
+        onChange = onChange,
+        fullConnectionFactory = { host, sessionId, password, passphrase, tmuxSessions, onReady, onEnded, onNotice, isCurrentOwner, _, _ ->
+            connectionFactory(host, sessionId, password, passphrase, tmuxSessions, onReady, onEnded, onNotice, isCurrentOwner)
+        },
+    )
+
     constructor(
         app: ItermuxApp,
         scope: CoroutineScope,
@@ -53,7 +80,7 @@ internal class VoiceRegistry(
         scope = scope,
         tmuxSessionsForHost = tmuxSessionsForHost,
         onChange = onChange,
-        connectionFactory = { host, sessionId, password, passphrase, tmuxSessions, onReady, onEnded, onNotice, isCurrentOwner ->
+        fullConnectionFactory = { host, sessionId, password, passphrase, tmuxSessions, onReady, onEnded, onNotice, isCurrentOwner, backend, ownerTmuxSession ->
             VoiceConnection(
                 host = host,
                 sessionId = sessionId,
@@ -66,6 +93,8 @@ internal class VoiceRegistry(
                 onEnded = onEnded,
                 onNotice = onNotice,
                 isCurrentOwner = isCurrentOwner,
+                backend = backend,
+                ownerTmuxSession = ownerTmuxSession,
             )
         },
     )
@@ -84,9 +113,13 @@ internal class VoiceRegistry(
 
     operator fun get(hostId: String): VoiceConnection? = mutable.value[hostId]
 
-    /** Active `ANTIGRAVITY_MIC` endpoint (`127.0.0.1:<port>`) for [hostId], or null when idle. */
+    /** Active `ANTIGRAVITY_MIC` endpoint (`127.0.0.1:<port>`) for [hostId], or null when idle or running Codex voice. */
     fun activeMicEndpoint(hostId: String): String? =
-        mutable.value[hostId]?.takeIf { it.active }?.micPort?.let(VoiceEnvironment::endpoint)
+        mutable.value[hostId]
+            ?.takeIf { it.active && it.backend == VoiceBackend.AGY }
+            ?.micPort
+            ?.takeIf { it > 0 }
+            ?.let(VoiceEnvironment::endpoint)
 
     val live: List<VoiceConnection> get() = mutable.value.values.filter { it.active }
 
@@ -97,10 +130,12 @@ internal class VoiceRegistry(
         passphrase: String,
         mode: VoiceMode,
         route: AudioRoute,
+        backend: VoiceBackend = VoiceBackend.AGY,
+        ownerTmuxSession: String? = null,
         onReady: (VoiceMode, Int) -> VoiceReadyOutcome,
     ): VoiceConnection {
         val gen = hostGenerations.computeIfAbsent(host.id) { AtomicLong(0L) }.incrementAndGet()
-        val connection = connectionFactory(
+        val connection = fullConnectionFactory(
             host,
             sessionId,
             password,
@@ -114,6 +149,8 @@ internal class VoiceRegistry(
                 }
             },
             { hostGenerations[host.id]?.get() == gen },
+            backend,
+            ownerTmuxSession,
         )
         // Android only has one communication audio route & mic: supersede every active voice call across all hosts.
         val superseded = mutable.getAndUpdate { mapOf(host.id to connection) }.values.toList()

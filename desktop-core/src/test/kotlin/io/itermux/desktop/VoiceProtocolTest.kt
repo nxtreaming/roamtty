@@ -19,6 +19,18 @@ class VoiceProtocolTest {
             ),
         )
         assertEquals("--proto 1 --idle-timeout 0", VoiceProtocol.voiceArgs(port = null, idleTimeoutSec = 0))
+        // Codex backend omits --port, passes --backend codex, sanitizes --codex-thread, and quotes --codex-cwd.
+        assertEquals(
+            "--proto 1 --backend codex --codex-thread 01a2-thread_1 --codex-cwd '/home/v/it'\\''s work' --idle-timeout 300",
+            VoiceProtocol.voiceArgs(
+                proto = 1,
+                port = 24713,
+                idleTimeoutSec = 300,
+                backend = VoiceBackend.CODEX,
+                codexThread = "01a2-thread_1;\$()'\" ",
+                codexCwd = "/home/v/it's work",
+            ),
+        )
     }
 
     @Test fun helloJsonParsesWithAndWithoutUdp() {
@@ -56,6 +68,13 @@ class VoiceProtocolTest {
             "internal",
             (VoiceProtocol.parseStart("""{"proto":1,"ver":"0.9.9","os":"linux","mode":"voice","mic_port":0,"session":"s","resume_token":"t"}""") as VoiceStart.Failed).code,
         )
+        // Codex backend reports mic_port=0 (no loopback TCP bridge) and parses cleanly only for CODEX.
+        val codexHello = VoiceProtocol.parseStart(
+            """{"proto":1,"ver":"0.9.13","os":"macos","mode":"voice","mic_port":0,"session":"sc","resume_token":"tc","codecs":["opus","pcm16"]}""",
+            backend = VoiceBackend.CODEX,
+        ) as VoiceStart.Ready
+        assertEquals(0, codexHello.hello.micPort)
+        assertEquals(listOf("opus", "pcm16"), codexHello.hello.codecs)
         assertEquals(
             "internal",
             (VoiceProtocol.parseStart("""{"proto":1,"ver":"0.9.9","os":"linux","mode":"voice","mic_port":70000,"session":"s","resume_token":"t"}""") as VoiceStart.Failed).code,

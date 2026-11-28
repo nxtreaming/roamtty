@@ -64,10 +64,146 @@ class AgentStatusTest {
             AgentHooks.codexHookHash("interrupt", "$log stop"))
         val launcher = AgentHooks.codexLauncher
         assertTrue(launcher.startsWith("#!/bin/sh"))
+        // Hooks live in hooks.json so `codex "$@"` runs with zero -c overrides and stays attached to app-server daemon.
+        assertFalse("-c 'hooks." in launcher)
+        assertTrue("hooks_file=\"\$real_home/hooks.json\"" in launcher)
         listOf("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "Interrupt",
-            "SessionEnd").forEach { assertTrue(it, "-c 'hooks.$it=[{hooks=[{type=\"command\",command=\"sh ~/.roamtty/agent-hook.sh codex " in launcher) }
+            "SessionEnd").forEach { assertTrue(it, "\"$it\"" in launcher) }
         assertTrue("trust stop ${AgentHooks.codexHookHash("stop", "sh ~/.roamtty/agent-hook.sh codex stop")}" in launcher)
-        assertTrue("  \"\$@\"\nstatus=\$?\nsh ~/.roamtty/agent-hook.sh codex end </dev/null\nexit \$status\n" in launcher)
+        assertTrue("export ROAMTTY_AGENT=codex\n" in launcher)
+        assertTrue("codex \"\$@\"\nstatus=\$?\nsh ~/.roamtty/agent-hook.sh codex end </dev/null\nexit \$status\n" in launcher)
+    }
+
+    @Test fun codexLauncherMergesHooksJsonAndDaemonHooksMatchOwningPane() {
+        val dir = Files.createTempDirectory("agent-hook-codex").toFile()
+        try {
+            val home = File(dir, "home").apply { mkdirs() }
+            val roamttyDir = File(home, ".roamtty").apply { mkdirs() }
+            val codexHome = File(dir, "codex-home").apply { mkdirs() }
+            val workDir = File(dir, "project").apply { mkdirs() }.canonicalFile
+            val script = File(roamttyDir, "agent-hook.sh").apply { writeText(AgentHooks.script) }
+            val launcher = File(roamttyDir, "codex").apply {
+                writeText(AgentHooks.codexLauncher)
+                setExecutable(true)
+            }
+            // Pre-existing user hook in hooks.json must be preserved; Roamtty's Stop hook takes index 1.
+            File(codexHome, "hooks.json").writeText(
+                """{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo user-stop","timeout":5}]}]}}"""
+            )
+            val codexArgsFile = File(dir, "codex-args.txt")
+            File(dir, "codex").apply {
+                writeText("#!/bin/sh\nprintf '%s\\n' \"\$@\" > \"${codexArgsFile.path}\"\n")
+                setExecutable(true)
+            }
+            val optsDir = File(dir, "opts").apply { mkdirs() }
+            File(dir, "tmux").apply {
+                writeText(
+                    """#!/bin/sh
+case "${'$'}1" in
+  show-options) cat "${optsDir.path}/${'$'}4_${'$'}5" 2>/dev/null ;;
+  set-option)
+    if [ "${'$'}2" = -u ]; then rm -f "${optsDir.path}/${'$'}5_${'$'}6"
+    else printf '%s' "${'$'}6" > "${optsDir.path}/${'$'}4_${'$'}5"
+    fi ;;
+  display-message)
+    [ "${'$'}4" = "%7" ] || exit 1
+    printf '%s\n' "%7" ;;
+  list-panes)
+    fmt="${'$'}4"
+    agent=$(cat "${optsDir.path}/%7_@roamtty_agent" 2>/dev/null)
+    sess=$(cat "${optsDir.path}/%7_@roamtty_session" 2>/dev/null)
+    ccwd=$(cat "${optsDir.path}/%7_@roamtty_codex_cwd" 2>/dev/null)
+    cstart=$(cat "${optsDir.path}/%7_@roamtty_codex_start" 2>/dev/null)
+    case "${'$'}fmt" in
+      *'@roamtty_codex_start'*) printf '%s\t%s\t%s\t%s\t%s\t%s\n' "%7" "${'$'}sess" "${'$'}agent" "${'$'}ccwd" "${workDir.path}" "${'$'}cstart" ;;
+      *'@roamtty_codex_cwd'*) printf '%s\t%s\t%s\t%s\n' "%7" "${'$'}agent" "${'$'}ccwd" "${workDir.path}" ;;
+      *) printf '%s\t%s\t%s\n' "%7" "${'$'}sess" "${'$'}agent" ;;
+    esac ;;
+esac
+"""
+                )
+                setExecutable(true)
+            }
+            val runLauncher = ProcessBuilder("sh", launcher.path, "--model", "gpt-5.4").apply {
+                directory(workDir)
+                environment()["HOME"] = home.path
+                environment()["CODEX_HOME"] = codexHome.path
+                environment()["PATH"] = "${dir.path}:${System.getenv("PATH")}"
+                environment()["TMUX_PANE"] = "%7"
+            }.start()
+            assertEquals(0, runLauncher.waitFor())
+            // No -c flags passed to codex; user args preserved verbatim.
+            assertEquals(listOf("--model", "gpt-5.4"), codexArgsFile.readLines())
+            val hooksJson = File(codexHome, "hooks.json").readText()
+            assertTrue("echo user-stop" in hooksJson)
+            assertTrue("sh ~/.roamtty/agent-hook.sh codex stop" in hooksJson)
+            val configToml = File(codexHome, "config.toml").readText()
+            val realHooks = File(codexHome, "hooks.json").canonicalPath
+            assertTrue("[hooks.state.\"$realHooks:stop:1:0\"]" in configToml)
+            assertTrue("[hooks.state.\"$realHooks:session_start:0:0\"]" in configToml)
+
+            // Simulate live Codex pane: launcher recorded start + cwd before codex started.
+            File(optsDir, "%7_@roamtty_agent").writeText("idle|1000|codex||")
+            File(optsDir, "%7_@roamtty_codex_cwd").writeText(workDir.path)
+            File(optsDir, "%7_@roamtty_codex_start").writeText("1000")
+
+            fun daemonHook(event: String, json: String, stalePane: String? = null) {
+                val p = ProcessBuilder("sh", script.path, "codex", event).apply {
+                    environment()["HOME"] = home.path
+                    environment()["PATH"] = "${dir.path}:${System.getenv("PATH")}"
+                    if (stalePane != null) environment()["TMUX_PANE"] = stalePane else environment().remove("TMUX_PANE")
+                    environment().remove("ROAMTTY_AGENT")
+                }.start()
+                p.outputStream.use { it.write(json.toByteArray()) }
+                assertEquals(0, p.waitFor())
+            }
+
+            // Unrelated external Codex session in another directory must NOT hijack %7.
+            daemonHook("prompt", """{"session_id":"ext-1","cwd":"/other/dir","prompt":"ignore me"}""")
+            assertFalse(File(optsDir, "%7_@roamtty_session").exists())
+
+            // Daemon SessionStart with a stale/dead inherited TMUX_PANE (%0) still falls back to daemon matching.
+            daemonHook("start", """{"session_id":"01a2-thread-1","cwd":"${workDir.path}"}""", stalePane = "%0")
+            assertEquals("01a2-thread-1", File(optsDir, "%7_@roamtty_session").readText())
+
+            // Subsequent daemon UserPromptSubmit matches directly by @roamtty_session.
+            daemonHook("prompt", """{"session_id":"01a2-thread-1","cwd":"${workDir.path}","prompt":"refactor auth"}""", stalePane = "%0")
+            assertEquals("refactor auth", File(optsDir, "%7_@roamtty_task").readText())
+            assertTrue(File(optsDir, "%7_@roamtty_agent").readText().startsWith("working|"))
+
+            // Voice turn <realtime_delegation> extracts the spoken <input> as @roamtty_task, and stop stores reply.
+            daemonHook(
+                "prompt",
+                """{"session_id":"01a2-thread-1","cwd":"${workDir.path}","prompt":"<realtime_delegation>\n  <input>check wifi channel</input>\n  <transcript_delta>user: hi</transcript_delta>\n</realtime_delegation>"}""",
+                stalePane = "%0",
+            )
+            assertEquals("check wifi channel", File(optsDir, "%7_@roamtty_task").readText())
+            daemonHook(
+                "stop",
+                """{"session_id":"01a2-thread-1","cwd":"${workDir.path}","last_assistant_message":"Channel 149 looks solid."}""",
+                stalePane = "%0",
+            )
+            assertEquals("Channel 149 looks solid.", File(optsDir, "%7_@roamtty_reply").readText())
+            assertTrue(File(optsDir, "%7_@roamtty_agent").readText().startsWith("idle|"))
+            val workedBeforeFlush = File(optsDir, "%7_@roamtty_worked").readText()
+
+            // Voice hangup transcript_tail_flush prompt + empty stop must NOT clear the real task/reply/worked.
+            daemonHook(
+                "prompt",
+                """{"session_id":"01a2-thread-1","cwd":"${workDir.path}","prompt":"<realtime_delegation>\n  <source>transcript_tail_flush</source>\n  <input>The user just ended their realtime session.</input>\n</realtime_delegation>"}""",
+                stalePane = "%0",
+            )
+            daemonHook("stop", """{"session_id":"01a2-thread-1","cwd":"${workDir.path}"}""", stalePane = "%0")
+            assertEquals("check wifi channel", File(optsDir, "%7_@roamtty_task").readText())
+            assertEquals("Channel 149 looks solid.", File(optsDir, "%7_@roamtty_reply").readText())
+            assertEquals(workedBeforeFlush, File(optsDir, "%7_@roamtty_worked").readText())
+
+            // Daemon SessionEnd must NOT clear the active pane (launcher's in-pane end hook does).
+            daemonHook("end", """{"session_id":"01a2-thread-1","cwd":"${workDir.path}"}""", stalePane = "%0")
+            assertTrue(File(optsDir, "%7_@roamtty_agent").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun grokHooksActOnlyForAGrokStartedByTheApp() {

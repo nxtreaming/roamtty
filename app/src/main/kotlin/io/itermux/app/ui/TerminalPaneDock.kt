@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.itermux.app.R
 import io.itermux.app.session.TerminalConnection
-import io.itermux.app.session.isAgyActive
+import io.itermux.app.session.voiceAgentFor
 import io.itermux.app.tr
 import io.itermux.app.trf
 import io.itermux.app.voice.VoiceConnection
@@ -76,7 +76,7 @@ internal fun TerminalPaneDock(pane: TerminalPaneState, availableHeight: Dp, land
     val revision by session.revision.collectAsStateWithLifecycle()
     val isAgentSession = agentStatus != null || (launchedAgent != null && !agentPolled)
     val screenApp = remember(session, revision) { session.screenApp() }
-    val isAgySession = voice.ui.inCall || isAgyActive(agentStatus, launchedAgent, agentPolled, screenApp)
+    val showVoiceButton = voice.ui.inCall || voiceAgentFor(agentStatus, launchedAgent, agentPolled, screenApp) != null
     val connected = phase == Phase.CONNECTED
     TerminalDock(availableHeight, landscape, imeVisible,
         modifier = Modifier.onGloballyPositioned { pane.dockBounds = it.boundsInRoot() },
@@ -92,7 +92,7 @@ internal fun TerminalPaneDock(pane: TerminalPaneState, availableHeight: Dp, land
         },
         primaryControls = {
             if (actions.onDesktop != null) DockDesktopButton(pane, pip, actions.onDesktop)
-            if (isAgySession) {
+            if (showVoiceButton) {
                 DockVoiceButton(
                     voiceUi = voice.ui,
                     enabled = connected || voice.ui.inCall,

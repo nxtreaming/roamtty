@@ -88,6 +88,20 @@ internal fun isAgyActive(
     (launchedAgent == CodingAgent.AGY && !agentPolled) ||
     screenApp == ScreenApp.AGY
 
+/** Which voice-capable agent (`AGY` or `CODEX`) is currently active in a terminal session, or null. */
+internal fun voiceAgentFor(
+    agentStatus: AgentStatus?,
+    launchedAgent: CodingAgent?,
+    agentPolled: Boolean,
+    screenApp: ScreenApp,
+): CodingAgent? {
+    if (isAgyActive(agentStatus, launchedAgent, agentPolled, screenApp)) return CodingAgent.AGY
+    val codexActive = CodingAgent.fromCommand(agentStatus?.agent) == CodingAgent.CODEX ||
+        (launchedAgent == CodingAgent.CODEX && !agentPolled) ||
+        screenApp == ScreenApp.CODEX
+    return if (codexActive) CodingAgent.CODEX else null
+}
+
 /** Whether a listed tmux session's pane is only at a shell prompt. */
 val TmuxSessionInfo.idleShell: Boolean get() = agent == null && (command.isEmpty() || AgentStatus.isShell(command))
 
@@ -251,25 +265,94 @@ object AgentHooks {
     }
 
     /**
-     * `~/.roamtty/codex`: records the trust Codex's own "Trust all" would for the hooks it adds (once; a different trust
-     * already there is left for the user), then runs Codex with them. It stays the pane's program, so restarting the
-     * pane types it again.
+     * `~/.roamtty/codex`: merges Roamtty's hooks into `${CODEX_HOME:-$HOME/.codex}/hooks.json` (preserving any user
+     * hooks), records their canonical-path trust hash in `config.toml`, then launches `codex` with zero `-c` overrides
+     * so Codex stays attached to its shared `app-server` daemon (required for full-duplex voice).
      */
     val codexLauncher: String by lazy {
-        val trust = codexEvents.map { (_, key, action) -> "trust $key ${codexHookHash(key, hookCommand(CodingAgent.CODEX, action))}" }
-        val hooks = codexEvents.map { (event, _, action) ->
-            "  -c 'hooks.$event=[{hooks=[{type=\"command\",command=\"${hookCommand(CodingAgent.CODEX, action)}\",timeout=$CODEX_TIMEOUT}]}]' \\"
+        val specs = codexEvents.joinToString(",\n") { (event, key, action) ->
+            "    (\"$event\", \"$key\", \"${hookCommand(CodingAgent.CODEX, action)}\")"
+        }
+        val fallbackHooks = codexEvents.joinToString(",") { (event, _, action) ->
+            "\"$event\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"${hookCommand(CodingAgent.CODEX, action)}\",\"timeout\":$CODEX_TIMEOUT}]}]"
+        }
+        val trust = codexEvents.map { (_, key, action) ->
+            "trust $key ${codexHookHash(key, hookCommand(CodingAgent.CODEX, action))} \"\$(idx_of $key)\""
         }
         (listOf(
             "#!/bin/sh",
-            "# Roamtty: starts Codex with hooks that report its state to agent-hook.sh.",
-            "config=\"\${CODEX_HOME:-\$HOME/.codex}/config.toml\"",
+            "# Roamtty: starts Codex with hooks in hooks.json (no -c overrides so Codex stays attached to its shared app-server daemon).",
+            "PATH=\"\$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/home/linuxbrew/.linuxbrew/bin:/snap/bin\"; export PATH",
+            "codex_home=\"\${CODEX_HOME:-\$HOME/.codex}\"",
+            "mkdir -p \"\$codex_home\"",
+            "real_home=\$(cd \"\$codex_home\" 2>/dev/null && pwd -P || printf '%s' \"\$codex_home\")",
+            "hooks_file=\"\$real_home/hooks.json\"",
+            "config=\"\$real_home/config.toml\"",
             "trust() {",
-            "  header=\"[hooks.state.\\\"/<session-flags>/config.toml:\$1:0:0\\\"]\"",
+            "  header=\"[hooks.state.\\\"\$hooks_file:\$1:\${3:-0}:0\\\"]\"",
             "  grep -qF \"\$header\" \"\$config\" 2>/dev/null || printf '\\n%s\\ntrusted_hash = \"%s\"\\n' \"\$header\" \"\$2\" >> \"\$config\"",
             "}",
-            "mkdir -p \"\$(dirname \"\$config\")\"",
-        ) + trust + "codex \\" + hooks + "  \"\$@\"" + launcherEnd(CodingAgent.CODEX)).joinToString("\n", postfix = "\n")
+            "if command -v python3 >/dev/null 2>&1; then",
+            "  idxs=\$(python3 - \"\$hooks_file\" <<'__ROAMTTY_CODEX_HOOKS__'",
+            "import json, os, sys",
+            "path = sys.argv[1]",
+            "try:",
+            "    with open(path, encoding=\"utf-8\") as f:",
+            "        data = json.load(f)",
+            "    if not isinstance(data, dict):",
+            "        data = {}",
+            "except Exception:",
+            "    data = {}",
+            "hooks = data.get(\"hooks\")",
+            "if not isinstance(hooks, dict):",
+            "    hooks = {}",
+            "    data[\"hooks\"] = hooks",
+            "specs = [",
+            specs,
+            "]",
+            "changed = False",
+            "for ev, key, cmd in specs:",
+            "    groups = hooks.get(ev)",
+            "    if not isinstance(groups, list):",
+            "        groups = []",
+            "        hooks[ev] = groups",
+            "        changed = True",
+            "    found = None",
+            "    for i, g in enumerate(groups):",
+            "        if isinstance(g, dict) and g.get(\"matcher\") is None and isinstance(g.get(\"hooks\"), list) and len(g[\"hooks\"]) == 1:",
+            "            h = g[\"hooks\"][0]",
+            "            if isinstance(h, dict) and h.get(\"type\") == \"command\" and h.get(\"command\") == cmd and h.get(\"timeout\") == $CODEX_TIMEOUT and not h.get(\"async\", False):",
+            "                found = i",
+            "                break",
+            "    if found is None:",
+            "        found = len(groups)",
+            "        groups.append({\"hooks\": [{\"type\": \"command\", \"command\": cmd, \"timeout\": $CODEX_TIMEOUT}]})",
+            "        changed = True",
+            "    print(f\"{key}={found}\")",
+            "if changed or not os.path.exists(path):",
+            "    tmp = f\"{path}.{os.getpid()}.tmp\"",
+            "    with open(tmp, \"w\", encoding=\"utf-8\") as f:",
+            "        json.dump(data, f, indent=2)",
+            "        f.write(\"\\n\")",
+            "    os.replace(tmp, path)",
+            "__ROAMTTY_CODEX_HOOKS__",
+            "  )",
+            "  idx_of() { printf '%s\\n' \"\$idxs\" | sed -n \"s/^\$1=//p\" | head -n 1; }",
+            "elif [ ! -s \"\$hooks_file\" ]; then",
+            "  printf '%s\\n' '{\"hooks\":{$fallbackHooks}}' > \"\$hooks_file\"",
+            "  idx_of() { printf '0'; }",
+            "else",
+            "  idx_of() { printf '0'; }",
+            "fi",
+        ) + trust + listOf(
+            "export ROAMTTY_AGENT=codex",
+            "if [ -n \"\$TMUX_PANE\" ]; then",
+            "  tmux set-option -q -t \"\$TMUX_PANE\" @roamtty_codex_cwd \"\$(pwd -P)\" 2>/dev/null",
+            "  tmux set-option -q -t \"\$TMUX_PANE\" @roamtty_codex_start \"\$(date +%s)\" 2>/dev/null",
+            "fi",
+            "${hookCommand(CodingAgent.CODEX, "start")} </dev/null",
+            "codex \"\$@\"",
+        ) + launcherEnd(CodingAgent.CODEX)).joinToString("\n", postfix = "\n")
     }
 
     /** A launcher ends the report however its agent ended, as the agent's own end hook would, and exits as the agent did. */
