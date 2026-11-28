@@ -4,6 +4,7 @@ import io.itermux.app.session.AgentStatus
 import io.itermux.app.session.CodingAgent
 import io.itermux.app.session.ScreenApp
 import io.itermux.app.session.isAgyActive
+import io.itermux.app.session.voiceAgentFor
 import io.itermux.desktop.AudioRoute
 import io.itermux.desktop.VoiceCallPhase
 import io.itermux.desktop.VoiceEvent
@@ -100,5 +101,16 @@ class TerminalVoiceStateTest {
         // Another agent running in the session does not show agy voice button.
         val claudeStatus = AgentStatus(AgentStatus.State.IDLE, "claude", "", "", "", 0L)
         assertFalse(isAgyActive(agentStatus = claudeStatus, launchedAgent = CodingAgent.AGY, agentPolled = true, screenApp = ScreenApp.CLAUDE))
+    }
+
+    @Test fun voiceAgentForDetectsAgyAndCodexIndependently() {
+        assertEquals(CodingAgent.AGY, voiceAgentFor(null, CodingAgent.AGY, agentPolled = false, ScreenApp.SHELL))
+        assertEquals(CodingAgent.CODEX, voiceAgentFor(null, CodingAgent.CODEX, agentPolled = false, ScreenApp.SHELL))
+        assertNull(voiceAgentFor(null, CodingAgent.CODEX, agentPolled = true, ScreenApp.SHELL))
+        val codexStatus = AgentStatus(AgentStatus.State.IDLE, "codex", "", "", "", 0L)
+        assertEquals(CodingAgent.CODEX, voiceAgentFor(codexStatus, null, agentPolled = true, ScreenApp.SHELL))
+        assertEquals(CodingAgent.CODEX, voiceAgentFor(null, null, agentPolled = true, ScreenApp.CODEX))
+        val claudeStatus = AgentStatus(AgentStatus.State.IDLE, "claude", "", "", "", 0L)
+        assertNull(voiceAgentFor(claudeStatus, CodingAgent.CODEX, agentPolled = true, ScreenApp.CLAUDE))
     }
 }

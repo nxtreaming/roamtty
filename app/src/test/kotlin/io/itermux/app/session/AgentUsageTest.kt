@@ -646,4 +646,75 @@ esac
             home.deleteRecursively()
         }
     }
+
+    @Test fun codexUnboundPaneUsesCodexStartWindowWithoutBorrowingOlderSession() {
+        val home = Files.createTempDirectory("roamtty-codex-start").toFile()
+        try {
+            val binDir = File(home, "bin").apply { mkdirs() }
+            val codexDir = File(home, ".codex/sessions/2026/11/28").apply { mkdirs() }
+            // Older rollout at 2026-11-28T12:00:00Z (epoch 1795867200), newer rollout at 2026-11-28T12:47:55Z (epoch 1795870075).
+            val oldFile = File(codexDir, "rollout-old-aaa.jsonl").apply {
+                writeText(
+                    """{"timestamp":"2026-11-28T12:00:00Z","type":"session_meta","payload":{"id":"sid-old","timestamp":"2026-11-28T12:00:00Z","cwd":"/work/app"}}""" + "\n" +
+                        """{"timestamp":"2026-11-28T12:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10000,"cached_input_tokens":0,"output_tokens":500},"last_token_usage":{"input_tokens":10000,"cached_input_tokens":0,"output_tokens":500},"model_context_window":200000}}}""" + "\n"
+                )
+            }
+            val newFile = File(codexDir, "rollout-new-bbb.jsonl").apply {
+                writeText(
+                    """{"timestamp":"2026-11-28T12:48:25Z","type":"session_meta","payload":{"id":"sid-new","timestamp":"2026-11-28T12:47:55Z","cwd":"/work/app"}}""" + "\n" +
+                        """{"timestamp":"2026-11-28T12:48:30Z","type":"turn_context","payload":{"model":"gpt-6.2-astra","effort":"medium","cwd":"/work/app"}}""" + "\n" +
+                        """{"timestamp":"2026-11-28T12:49:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":60000,"cached_input_tokens":40000,"output_tokens":1000},"last_token_usage":{"input_tokens":60000,"cached_input_tokens":40000,"output_tokens":1000},"model_context_window":258400}}}""" + "\n"
+                )
+            }
+            oldFile.setLastModified(1_795_867_260_000L)
+            newFile.setLastModified(1_795_870_140_000L)
+
+            File(binDir, "tmux").apply {
+                writeText(
+                    """#!/bin/sh
+if [ "${'$'}1" = -u ]; then shift; fi
+case "${'$'}1" in
+  display-message)
+    target="${'$'}4"; fmt="${'$'}5"
+    case "${'$'}target:${'$'}fmt" in
+      *=sess-active:*@roamtty_codex_start*) printf '/work/app\t1795870073\n' ;;
+      *=sess-active:*) printf 'idle|1795870073|codex||\t\t\t/work/app\t100\n' ;;
+      *=sess-fresh:*@roamtty_codex_start*) printf '/work/app\t1795879000\n' ;;
+      *=sess-fresh:*) printf 'idle|1795879000|codex||\t\t\t/work/app\t101\n' ;;
+    esac ;;
+  list-panes)
+    printf 'sess-active\t\nsess-fresh\t\n' ;;
+esac
+"""
+                )
+                setExecutable(true)
+            }
+            val envPath = "${binDir.absolutePath}:${System.getenv("PATH") ?: "/usr/bin:/bin"}"
+            fun query(tmuxSession: String): AgentSessionUsage? {
+                val p = ProcessBuilder("/bin/sh", "-c", AgentUsageCollector.sessionCommand(CodingAgent.CODEX, tmuxSession, "/work/app")).apply {
+                    environment()["HOME"] = home.absolutePath
+                    environment()["PATH"] = envPath
+                    environment()["ROAMTTY_NO_LIVE_QUOTA"] = "1"
+                }.start()
+                p.outputStream.use { it.write(AgentUsageCollector.script.toByteArray()) }
+                val text = p.inputStream.bufferedReader().readText()
+                assertEquals(0, p.waitFor())
+                return AgentUsageCollector.parseSession(text)
+            }
+
+            // Unbound pane started at 1795870073 matches rollout-new (created at 1795870075), getting exact context & tokens.
+            val active = query("sess-active")!!
+            assertEquals(60_000L, active.contextUsed)
+            assertEquals(258_400L, active.contextLimit)
+            assertEquals(23, active.contextPercent)
+            assertEquals("gpt-6.2-astra", active.formattedModel)
+
+            // Brand-new pane started LATER (1795879000) in same cwd must NOT borrow rollout-new or rollout-old.
+            val fresh = query("sess-fresh")
+            assertNull("brand-new Codex pane must not borrow earlier rollout in same cwd", fresh?.contextUsed)
+            assertNull(fresh?.contextPercent)
+        } finally {
+            home.deleteRecursively()
+        }
+    }
 }

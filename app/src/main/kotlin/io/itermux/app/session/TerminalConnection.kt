@@ -368,6 +368,9 @@ class TerminalConnection(
 
     /** Whether Antigravity CLI (`agy`) is currently active in this terminal (must be called on Main). */
     fun isAgyActive(): Boolean = isAgyActive(agentStatus.value, launchedAgent.value, agentPolled.value, screenApp())
+
+    /** Which voice-capable coding agent (`AGY` or `CODEX`) is currently active in this terminal (must be called on Main). */
+    fun voiceAgent(): CodingAgent? = voiceAgentFor(agentStatus.value, launchedAgent.value, agentPolled.value, screenApp())
     override fun write(data: ByteArray, offset: Int, count: Int) {
         if (!ssh.write(data.copyOfRange(offset, offset + count))) inputWarning.value = tr(INPUT_NOT_SENT)
     }

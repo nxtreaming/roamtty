@@ -28,6 +28,7 @@ import io.itermux.app.voice.VoiceConnection
 import io.itermux.app.voice.VoiceReadyOutcome
 import io.itermux.app.voice.VoiceRegistry
 import io.itermux.desktop.AudioRoute
+import io.itermux.desktop.VoiceBackend
 import io.itermux.desktop.VoiceMode
 import io.itermux.ssh.*
 import kotlinx.coroutines.*
@@ -194,7 +195,7 @@ class SessionService : Service() {
         return connection
     }
 
-    /** Starts an `agy /voice` bridge on [host], upgrades FGS to microphone type, and mutes remote desktop audio. */
+    /** Starts a voice bridge (`agy` or `codex`) on [host], upgrades FGS to microphone type, and mutes remote desktop audio. */
     internal fun startVoice(
         host: Host,
         sessionId: String,
@@ -202,10 +203,12 @@ class SessionService : Service() {
         passphrase: String,
         mode: VoiceMode,
         route: AudioRoute,
+        backend: VoiceBackend = VoiceBackend.AGY,
+        ownerTmuxSession: String? = null,
         onReady: (VoiceMode, Int) -> VoiceReadyOutcome,
     ): VoiceConnection {
         micFgsDenied = false
-        val connection = voices.start(host, sessionId, password, passphrase, mode, route, onReady)
+        val connection = voices.start(host, sessionId, password, passphrase, mode, route, backend, ownerTmuxSession, onReady)
         syncDesktopAudioForVoice()
         ContextCompat.startForegroundService(this, Intent(this, SessionService::class.java))
         watchVoices()

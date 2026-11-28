@@ -63,9 +63,25 @@ object VoiceProtocol {
         resumeSession: String? = null,
         resumeToken: String? = null,
         idleTimeoutSec: Int? = null,
+        backend: VoiceBackend = VoiceBackend.AGY,
+        codexThread: String? = null,
+        codexCwd: String? = null,
     ): String = buildString {
         append("--proto ").append(proto)
-        if (port != null) append(" --port ").append(port)
+        if (backend != VoiceBackend.AGY) {
+            append(" --backend ").append(backend.cliValue)
+        }
+        if (port != null && backend == VoiceBackend.AGY) append(" --port ").append(port)
+        if (backend == VoiceBackend.CODEX) {
+            val cleanThread = codexThread?.filter { it.isLetterOrDigit() || it in "-_" }?.take(128).orEmpty()
+            if (cleanThread.isNotEmpty()) {
+                append(" --codex-thread ").append(cleanThread)
+            }
+            val cleanCwd = codexCwd?.takeIf { it.isNotEmpty() && it.none { c -> c == '\u0000' || c == '\r' || c == '\n' } }
+            if (cleanCwd != null) {
+                append(" --codex-cwd '").append(cleanCwd.replace("'", "'\\''")).append('\'')
+            }
+        }
         if (!resumeSession.isNullOrEmpty() && !resumeToken.isNullOrEmpty()) {
             val cleanSession = resumeSession.filter { it.isLetterOrDigit() || it in "-_" }
             val cleanToken = resumeToken.filter { it.isLetterOrDigit() || it in "+/=-_" }
@@ -77,7 +93,7 @@ object VoiceProtocol {
     }
 
     /** Parses the first stdout JSON line of `roamtty-desktop voice`. */
-    fun parseStart(line: String): VoiceStart = try {
+    fun parseStart(line: String, backend: VoiceBackend = VoiceBackend.AGY): VoiceStart = try {
         val json = JSONObject(line)
         if (json.has("error")) {
             VoiceStart.Failed(
@@ -87,7 +103,7 @@ object VoiceProtocol {
                 max = json.optInt("max", 0).takeIf { json.has("max") },
             )
         } else {
-            VoiceStart.Ready(VoiceHello.parse(json))
+            VoiceStart.Ready(VoiceHello.parse(json, allowZeroMicPort = backend == VoiceBackend.CODEX))
         }
     } catch (_: org.json.JSONException) {
         VoiceStart.Failed("internal", "bad hello: ${line.take(200)}")
@@ -282,6 +298,12 @@ object VoiceProtocol {
     }
 }
 
+/** Host-side voice backend passed via `--backend` to `roamtty-desktop voice`. */
+enum class VoiceBackend(val cliValue: String) {
+    AGY("agy"),
+    CODEX("codex"),
+}
+
 data class VoiceHello(
     val proto: Int,
     val version: String,
@@ -294,9 +316,10 @@ data class VoiceHello(
     val codecs: List<String> = emptyList(),
 ) {
     companion object {
-        fun parse(json: JSONObject): VoiceHello {
+        fun parse(json: JSONObject, allowZeroMicPort: Boolean = false): VoiceHello {
             val port = json.getInt("mic_port")
-            require(port in 1..65535) { "invalid mic_port: $port" }
+            val minPort = if (allowZeroMicPort) 0 else 1
+            require(port in minPort..65535) { "invalid mic_port: $port" }
             val udp = json.optJSONObject("udp")?.let { u ->
                 val udpPort = u.getInt("port")
                 val key = java.util.Base64.getDecoder().decode(u.getString("key"))

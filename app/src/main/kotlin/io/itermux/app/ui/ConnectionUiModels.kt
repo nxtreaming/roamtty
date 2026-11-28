@@ -41,11 +41,12 @@ internal data class ConnectRequest(
     val terminateSessionId: String? = null,
     /** Attach this tmux session already on the server instead of creating one. */
     val attach: String? = null,
-    /** Credentials are for starting an `agy /voice` bridge on this host. */
+    /** Credentials are for starting a voice bridge (`agy` or `codex`) on this host. */
     val voice: Boolean = false,
     val voiceSessionId: String? = null,
     val voiceMode: VoiceMode? = null,
     val voiceRoute: AudioRoute? = null,
+    val voiceBackend: io.itermux.desktop.VoiceBackend? = null,
 )
 
 /** Messages of a connection that dropped or was restored from the journal, not one the user or the server ended. */
