@@ -54,3 +54,30 @@ enum class ScreenApp(val label: String) {
         }
     }
 }
+
+/** Reads the Session field of a fresh Codex status card. Wide and wrapped phone layouts are supported. */
+internal fun codexStatusThread(rows: List<String>, newOutput: String): String? {
+    val card = rows.map { it.trim().trim('│').trim() }
+    val header = card.indexOfLast { it.startsWith(">_ OpenAI Codex") || it.startsWith("OpenAI Codex (v") }
+    if (header < 0) return null
+    val body = card.drop(header + 1)
+    if (body.none { it.startsWith("Model:") } || body.none { it.startsWith("Directory:") }) return null
+    val index = body.indexOfFirst { codexSessionLabel.containsMatchIn(it) }
+    if (index < 0) return null
+    val text = buildString {
+        append(body[index].substringAfter(':').trim())
+        for (row in body.drop(index + 1)) {
+            if (length >= 36 || !row.matches(codexUuidFragment)) break
+            append(row)
+        }
+    }
+    if (!codexSessionUuid.matches(text)) return null
+    // A retained status card or a "Forked from" UUID alone cannot establish this terminal's current thread.
+    val raw = newOutput.replace(terminalEscape, "").filterNot { it.isWhitespace() || it == '│' }
+    return text.takeIf { "Session:$it" in raw || "SessionID:$it" in raw }
+}
+
+private val codexSessionLabel = Regex("""^Session(?: ID)?:""")
+internal val codexSessionUuid = Regex("""[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}""")
+private val codexUuidFragment = Regex("""[0-9a-fA-F-]+""")
+private val terminalEscape = Regex("""\u001b\[[0-?]*[ -/]*[@-~]""")

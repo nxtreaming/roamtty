@@ -331,7 +331,8 @@ internal class ScreenActions(
                 }
             }
         }
-        bound.startVoice(host, targetSessionId, password, passphrase, mode, route, backend, ownerTmux) { _, micPort ->
+        bound.startVoice(host, targetSessionId, password, passphrase, mode, route, backend, ownerTmux,
+            readCodexThread = session::readCodexThread) { _, _ ->
             val target = sessionById(targetSessionId)
             if (target == null || target.state.value.phase != Phase.CONNECTED) {
                 return@startVoice VoiceReadyOutcome.SESSION_GONE
@@ -345,9 +346,6 @@ internal class ScreenActions(
             }
             if (!target.isAgyActive()) {
                 return@startVoice VoiceReadyOutcome.AGY_EXITED
-            }
-            if (micPort != io.itermux.desktop.VoiceProtocol.DEFAULT_MIC_PORT) {
-                toast(trf("语音端口 24713 被占用，已改用 %d；若当前 agy 无响应请重启会话", micPort))
             }
             // Trigger agy's native interactive live voice hotkey (F6) once the bridge & ANTIGRAVITY_MIC are ready.
             target.write("\u001b[17~")

@@ -154,6 +154,8 @@ class VoiceProtocolTest {
         assertArrayEquals(byteArrayOf(0x10, 0x20, 0x30, 0x40), spkAudio.data.copyOfRange(spkAudio.offset, spkAudio.offset + spkAudio.length))
 
         assertEquals(VoiceServerMessage.SpkClear(99L), VoiceProtocol.decode(Frame(VoiceProtocol.SPK_CLEAR, le(4) { putInt(99) })))
+        assertEquals(VoiceServerMessage.SpkClear(99L, 0xffffffffL), VoiceProtocol.decode(Frame(VoiceProtocol.SPK_CLEAR,
+            le(8) { putInt(99); putInt(-1) })))
         assertEquals(VoiceServerMessage.SpkStop(99L), VoiceProtocol.decode(Frame(VoiceProtocol.SPK_STOP, le(4) { putInt(99) })))
 
         val state = VoiceProtocol.decode(Frame(DesktopProtocol.STATE, """{"kicked":true}""".toByteArray())) as VoiceServerMessage.State

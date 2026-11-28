@@ -115,12 +115,14 @@ EOF
   sudo mkdir -p "$FIXTURE/bin"
   sudo find /usr/bin /usr/sbin -maxdepth 1 \( -type f -o -type l \) ! -name 'mosh*' -exec ln -sf {} "$FIXTURE/bin/" \; 2>/dev/null
   # Stand-ins for the AI agents: they print how they were started, then wait for a line like a prompt.
-  for agent in claude codex grok agy; do
+  for agent in claude codex grok; do
     sudo rm -f "/tmp/roamtty-e2e/bin/$agent"
     printf '#!/bin/sh\necho "E2E_FAKE_AGENT %s $*"\necho "cwd=$(pwd)"\nread -r line\necho "agent got: $line"\n' "$agent" \
       | sudo tee "$FIXTURE/bin/$agent" >/dev/null
     sudo chmod 755 "$FIXTURE/bin/$agent"
   done
+  sudo rm -f "$FIXTURE/bin/agy"
+  sudo install -m 755 "$ROOT/scripts/e2e/voice-agent.py" "$FIXTURE/bin/agy"
   # A dev server stand-in for the port preview, started with &: its address may land after the shell prompt and
   # nearly fill that row, which reads like a TUI hard wrap; the blank line after it keeps the next word off the link.
   sudo rm -f /tmp/roamtty-e2e/bin/webdemo

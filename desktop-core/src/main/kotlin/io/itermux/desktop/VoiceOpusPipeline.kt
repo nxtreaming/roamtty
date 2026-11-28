@@ -627,6 +627,9 @@ class VoiceJitterBuffer(
     private var turnGenLocked = false
     private var pendingClearSkips = 0
     private var lastImplicitAdvanceMs = 0L
+    private var absoluteTurn: Long? = null
+    private var legacyClearSeq: Long? = null
+    private var legacyClearAtMs = 0L
     private var targetFrames = 1
     private var underrunPenaltyMs = 0.0
     private var lastDecayMs = 0L
@@ -672,31 +675,60 @@ class VoiceJitterBuffer(
      * Called on explicit `SPK_CLEAR` to advance expected turn generation and reject stale in-flight UDP packets.
      * Returns `false` when a newer-turn UDP packet already implicitly advanced `turnGen` ahead of this late `SPK_CLEAR`.
      */
-    fun clearForBargeIn(nowMs: Long = 0L): Boolean {
-        if (pendingClearSkips > 0) {
-            val withinWindow = nowMs <= 0L || lastImplicitAdvanceMs <= 0L || (nowMs - lastImplicitAdvanceMs) <= LATE_CLEAR_WINDOW_MS
-            if (withinWindow) {
-                pendingClearSkips--
-                return false
+    fun clearForBargeIn(nowMs: Long = 0L, turn: Long? = null): Boolean {
+        if (turn != null) {
+            val generation = turn.toInt() and 15
+            val previous = absoluteTurn
+            if (previous != null && (turn - previous).toInt() <= 0) return false
+            if (previous == null && turnGenLocked) {
+                val alreadyAhead = (turnGen - generation) and 15
+                if (generation == turnGen || turn < turnGen || (alreadyAhead in 1..7 && alreadyAhead <= pendingClearSkips)) {
+                    // Preserve a turn already observed in media. The first full counter is
+                    // authoritative for an unobserved jump of eight or more generations.
+                    absoluteTurn = (turn + alreadyAhead) and 0xffffffffL
+                    return false
+                }
             }
-            pendingClearSkips = 0
+            absoluteTurn = turn
+            legacyClearSeq = null
+            clear(generation)
+            return true
         }
-        val nextGen = if (turnGenLocked) (turnGen + 1) and 0x0F else null
-        clear(nextGen)
+        if (pendingClearSkips > 0 && nowMs - lastImplicitAdvanceMs <= LATE_CLEAR_WINDOW_MS) {
+            pendingClearSkips--
+            return false
+        }
+        // Older hosts send only the stream id. A duplicate must never advance the media generation.
+        legacyClearSeq = highestSeq.takeIf { turnGenLocked }
+        legacyClearAtMs = nowMs
+        clear()
         return true
     }
 
-    fun push(pkt: VoiceOpusPacket, nowMs: Long) {
+    /** Returns true when media advances the turn before its CLEAR, so the audio device must flush too. */
+    fun push(pkt: VoiceOpusPacket, nowMs: Long): Boolean {
         val pktGen = VoiceProtocol.turnGenOf(pkt.flags)
+        var advanced = false
         if (turnGenLocked && pktGen != turnGen) {
             val ahead = (pktGen - turnGen) and 0x0F
-            if (ahead == 0 || ahead >= 8) return
-            pendingClearSkips = (pendingClearSkips + ahead).coerceAtMost(7)
-            lastImplicitAdvanceMs = nowMs
+            if (ahead >= 8) return false
+            absoluteTurn = absoluteTurn?.let { (it + ahead) and 0xffffffffL }
+            if (legacyClearSeq == null) {
+                pendingClearSkips = (pendingClearSkips + ahead).coerceAtMost(7)
+                lastImplicitAdvanceMs = nowMs
+                advanced = true
+            }
+            legacyClearSeq = null
             clear(pktGen, resetPendingSkips = false)
         } else if (!turnGenLocked) {
             turnGen = pktGen
             turnGenLocked = true
+        } else {
+            val watermark = legacyClearSeq
+            if (watermark != null) {
+                if ((pkt.seq - watermark).toInt() <= 0 || nowMs - legacyClearAtMs < 160L) return false
+                legacyClearSeq = null
+            }
         }
 
         val isDtxPkt = (pkt.flags and VoiceProtocol.VOICE_FLAG_DTX) != 0
@@ -744,6 +776,7 @@ class VoiceJitterBuffer(
             slots.pollFirstEntry()
         }
         updateTarget(nowMs)
+        return advanced
     }
 
     private fun updateTarget(nowMs: Long) {

@@ -20,7 +20,7 @@ class AgentHookJobsTest {
         script = File(dir, "agent-hook.sh").apply { writeText(AgentHooks.script) }
         // A stand-in tmux keeping each option in a file; every tmux session lives but "gone".
         File(dir, "tmux").apply {
-            writeText("#!/bin/sh\ncase \"\$1\" in\n  show-options) cat \"$dir/opt\$5\" 2>/dev/null ;;\n" +
+            writeText("#!/bin/sh\ncase \"\$1\" in\n  display-message) echo \"\$4\" ;;\n  show-options) cat \"$dir/opt\$5\" 2>/dev/null ;;\n" +
                 "  set-option) if [ \"\$2\" = -u ]; then rm -f \"$dir/opt\$6\"; else printf '%s' \"\$6\" > \"$dir/opt\$5\"; fi ;;\n" +
                 "  has-session) [ \"\$3\" != =gone ] ;;\nesac\n")
             setExecutable(true)
@@ -34,6 +34,7 @@ class AgentHookJobsTest {
             environment()["PATH"] = "${dir.path}:${System.getenv("PATH")}"
             environment().remove("TMUX_PANE")
             if (pane != null) environment()["TMUX_PANE"] = pane
+            if (agent == "codex") environment()["ROAMTTY_AGENT"] = "codex"
         }.start()
         process.outputStream.use { it.write(json.toByteArray()) }
         assertEquals(0, process.waitFor())
@@ -99,6 +100,10 @@ class AgentHookJobsTest {
 
     @Test fun codexKeepsReportingWhateverSessionIdsItSends() {
         hook("prompt", """{"session_id":"a","prompt":"go"}""", pane = "%1", agent = "codex", session = null)
+        hook("tool", """{"session_id":"a","tool_input":{"session_id":"b"},"tool_name":"test"}""", pane = "%1", agent = "codex", session = null)
+        assertEquals("a", option("@roamtty_codex_thread"))
+        hook("prompt", """{"session_id":"child","agent_id":"subagent","prompt":"new"}""", pane = "%1", agent = "codex", session = null)
+        assertEquals("a", option("@roamtty_codex_thread"))
         hook("stop", """{"session_id":"b"}""", pane = "%1", agent = "codex", session = null)
         assertEquals("idle||", reported())
         assertNull(option("@roamtty_owner"))

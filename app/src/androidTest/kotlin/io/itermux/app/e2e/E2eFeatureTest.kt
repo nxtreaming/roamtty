@@ -688,9 +688,8 @@ class E2eFeatureTest {
         E2e.capture(compose, "f16-agent-card")
     }
 
-    /** Antigravity CLI (agy): launches via ~/.roamtty/agy, installs its plugin hooks and reports initial idle state. */
-    @Test fun f16b_agyLaunch() = runBlocking<Unit> {
-        val host = E2e.save(E2e.host("引力", mode = SessionMode.TMUX))
+    private suspend fun launchAgy(name: String, captureSheet: Boolean = false): TerminalConnection {
+        val host = E2e.save(E2e.host(name, mode = SessionMode.TMUX))
         hostsTab()
         compose.onNodeWithTag("host-grid").performScrollToNode(hasTestTag("host-card-${host.id}"))
         click("host-card-${host.id}")
@@ -700,12 +699,18 @@ class E2eFeatureTest {
         click("agent-picker")
         click("agent-option-agy")
         E2e.waitGone(compose, hasTestTag("agent-option-claude"))
-        E2e.capture(compose, "f16b-agy-sheet")
+        if (captureSheet) E2e.capture(compose, "f16b-agy-sheet")
         click("launch-open")
         compose.waitUntil(15_000) { newSessions(before).isNotEmpty() }
         val session = newSessions(before).single()
         assertEquals(Phase.CONNECTED, E2e.connected(session))
         E2e.waitOutput(compose, session, "E2E_FAKE_AGENT agy", 20_000)
+        return session
+    }
+
+    /** Antigravity CLI (agy): launches via ~/.roamtty/agy, installs its plugin hooks and reports initial idle state. */
+    @Test fun f16b_agyLaunch() = runBlocking<Unit> {
+        val session = launchAgy("引力", captureSheet = true)
         assertTrue(session.displayTitle, session.displayTitle.contains("Antigravity"))
         E2e.run(compose, "hello-agy")
         E2e.waitOutput(compose, session, "agent got: hello-agy")
@@ -716,6 +721,49 @@ class E2eFeatureTest {
         compose.onNode(hasTestTag("agent-icon-agy") and hasAnyAncestor(hasTestTag("home-session-${session.id}")),
             useUnmergedTree = true).assertExists()
         E2e.capture(compose, "f16b-agy-card")
+    }
+
+    @Test fun f16c_agyVoiceMovesAudioOverSshAndHangsUp() = runBlocking<Unit> {
+        val session = launchAgy("语音回归")
+        val settings = io.itermux.app.desktop.DesktopSettings(E2e.context)
+        val oldUrl = settings.pluginBaseUrl
+        try {
+            settings.pluginBaseUrl = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                .getString("e2eDesktopUrl").orEmpty()
+            val permission = android.Manifest.permission.RECORD_AUDIO
+            if (E2e.context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                E2e.instrumentation.uiAutomation.grantRuntimePermission(E2e.context.packageName, permission)
+            }
+            showDock()
+            click("terminal-voice")
+            E2e.waitOutput(compose, session, "E2E_VOICE_MEDIA_OK", 60_000)
+            assertTrue(service.voices[session.host.id]?.active == true)
+            click("restore-dock")
+            click("voice-popover-hangup")
+            E2e.waitOutput(compose, session, "E2E_VOICE_HANGUP_OK")
+            compose.waitUntil(8000) { service.voices[session.host.id]?.active != true }
+        } finally {
+            compose.runOnUiThread { service.stopVoice(session.host.id) }
+            settings.pluginBaseUrl = oldUrl
+        }
+    }
+
+    @Test fun f16d_codexVoiceReadsFreshWrappedStatusWithoutSubmittingDraft() = runBlocking<Unit> {
+        val session = openTerminal(E2e.save(E2e.host("Codex 语音目标")))
+        val name = "/tmp/roamtty-status-" + java.util.UUID.randomUUID()
+        val asset = "codex-status-terminal.sh"
+        E2e.instrumentation.context.assets.open(asset).use { session.upload(name, it) {} }
+        E2e.run(compose, "bash $name")
+        E2e.waitOutput(compose, session, "E2E_CODEX_STATUS_READY")
+        val main = kotlinx.coroutines.Dispatchers.Main
+        kotlinx.coroutines.withContext(main) { session.write("unfinished draft") }
+        E2e.waitOutput(compose, session, "› unfinished draft")
+        assertNull(kotlinx.coroutines.withContext(main) { session.readCodexThread() })
+        assertTrue(E2e.transcript(session).contains("› unfinished draft"))
+        kotlinx.coroutines.withContext(main) { session.write("\u0015") }
+        compose.waitUntil(5000) { !E2e.transcript(session).contains("› unfinished draft") }
+        assertEquals("22222222-bbbb-4321-abcd-123456789012",
+            kotlinx.coroutines.withContext(main) { session.readCodexThread() })
     }
 
     // ---- app-wide ------------------------------------------------------------------------------------------

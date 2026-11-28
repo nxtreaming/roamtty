@@ -132,6 +132,7 @@ internal class VoiceRegistry private constructor(
         route: AudioRoute,
         backend: VoiceBackend = VoiceBackend.AGY,
         ownerTmuxSession: String? = null,
+        readCodexThread: (suspend () -> String?)? = null,
         onReady: (VoiceMode, Int) -> VoiceReadyOutcome,
     ): VoiceConnection {
         val gen = hostGenerations.computeIfAbsent(host.id) { AtomicLong(0L) }.incrementAndGet()
@@ -158,7 +159,7 @@ internal class VoiceRegistry private constructor(
             prev.clearSecrets()
             prev.hangup()
         }
-        connection.start(mode, route)
+        connection.start(mode, route, readCodexThread)
         onChange()
         return connection
     }

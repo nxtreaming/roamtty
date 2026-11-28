@@ -9,6 +9,16 @@ class ScreenAppTest {
         return ScreenApp.detect(rows, rows.indexOfFirst { "<cursor>" in it }.coerceAtLeast(0))
     }
 
+    @Test fun codexVoiceRequiresTheSessionFieldOfTheFreshStatus() {
+        val thread = "12345678-abcd-4321-abcd-123456789012"
+        val other = "11111111-abcd-4321-abcd-123456789012"
+        val rows = listOf("│ >_ OpenAI Codex (v0.172.0) │", "│ Model: GPT-6 │", "│ Directory: /shared │",
+            "│ Session: " + thread.take(19) + " │", "│ " + thread.drop(19) + " │", "│ Forked from: $other │")
+        assertEquals(thread, codexStatusThread(rows, "Session:\u001b[42C" + thread.take(19) + "\r\n│ " + thread.drop(19)))
+        assertEquals(null, codexStatusThread(rows, "Session: $other\nForked from: $thread"))
+        assertEquals(null, codexStatusThread(rows, "random output containing $thread"))
+    }
+
     private val rule = "─".repeat(80)
 
     @Test fun claudeCodePromptBetweenRules() {

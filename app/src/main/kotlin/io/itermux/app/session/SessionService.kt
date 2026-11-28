@@ -43,6 +43,11 @@ import java.util.UUID
 /** The translation key of the notification title: English needs its own singular. */
 internal fun sessionCountKey(count: Int): String = if (count == 1) "1 个会话" else "%d 个会话"
 
+internal fun sessionForegroundType(sdk: Int, microphone: Boolean): Int {
+    val base = if (sdk >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+    return if (sdk >= 30 && microphone) base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else base
+}
+
 class SessionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutableSessions = MutableStateFlow<List<TerminalConnection>>(emptyList())
@@ -205,10 +210,11 @@ class SessionService : Service() {
         route: AudioRoute,
         backend: VoiceBackend = VoiceBackend.AGY,
         ownerTmuxSession: String? = null,
+        readCodexThread: (suspend () -> String?)? = null,
         onReady: (VoiceMode, Int) -> VoiceReadyOutcome,
     ): VoiceConnection {
         micFgsDenied = false
-        val connection = voices.start(host, sessionId, password, passphrase, mode, route, backend, ownerTmuxSession, onReady)
+        val connection = voices.start(host, sessionId, password, passphrase, mode, route, backend, ownerTmuxSession, readCodexThread, onReady)
         syncDesktopAudioForVoice()
         ContextCompat.startForegroundService(this, Intent(this, SessionService::class.java))
         watchVoices()
@@ -493,14 +499,9 @@ class SessionService : Service() {
     }
 
     private fun desiredForegroundType(): Int {
-        if (Build.VERSION.SDK_INT < 34) return 0
         val hasMicVoice = !micFgsDenied && voices.live.isNotEmpty() &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        return if (hasMicVoice) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        }
+        return sessionForegroundType(Build.VERSION.SDK_INT, hasMicVoice)
     }
 
     private fun startForegroundSafe(type: Int) {

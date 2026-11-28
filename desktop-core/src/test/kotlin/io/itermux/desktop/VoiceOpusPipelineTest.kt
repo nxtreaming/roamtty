@@ -234,4 +234,39 @@ class VoiceOpusPipelineTest {
         val bytes24 = VoiceOpusMath.shortsToBytes(sineFrame(24_000, 440.0, 0))
         assertNotNull(sender24.encodePcm20ms(bytes24, 0, bytes24.size))
     }
+    @Test fun duplicateClearsAndEarlyNextTurnAreIdempotent() {
+        val enc = VoiceOpusEncoderWrapper(24_000, 32_000, dtx = false)
+        val frame = enc.encode(sineFrame(24_000, 440.0, 0))
+        for (tagged in listOf(false, true)) {
+            val jb = VoiceJitterBuffer(1, 24_000)
+            fun packet(seq: Long, gen: Int) = VoiceOpusPacket(1, seq, seq * 480,
+                VoiceProtocol.withTurnGen(VoiceProtocol.VOICE_FLAG_SPEECH, gen), emptyList(), frame)
+            jb.push(packet(0, 0), 0)
+            val stamp = if (tagged) 1L else null
+            jb.clearForBargeIn(30, stamp)
+            jb.clearForBargeIn(40, stamp)
+            jb.push(packet(1, 1), 50)
+            assertNotNull(jb.popFrame(70))
+            jb.clearForBargeIn(80, stamp)
+            jb.push(packet(2, 1), 260)
+            assertNotNull(jb.popFrame(280))
+            assertTrue("implicit turn must flush playback", jb.push(packet(3, 2), 300))
+            assertFalse(jb.clearForBargeIn(305, if (tagged) 2L else null))
+            assertNotNull(jb.popFrame(400)) // Adaptive pre-roll waits up to 100 ms.
+        }
+        val jumped = VoiceJitterBuffer(1, 24_000)
+        fun packet(gen: Int, seq: Long) = VoiceOpusPacket(1, seq, seq * 480,
+            VoiceProtocol.withTurnGen(VoiceProtocol.VOICE_FLAG_SPEECH, gen), emptyList(), frame)
+        jumped.push(packet(0, 0), 0)
+        assertTrue(jumped.clearForBargeIn(20, 9))
+        jumped.push(packet(9, 1), 40)
+        assertNotNull(jumped.popFrame(140))
+
+        for (rate in listOf(16_000, 24_000, 48_000)) {
+            val sender = VoiceRedSender(1, rate, false)
+            assertEquals(sender.frameBytes, VoiceProtocol.micFrameBytes(rate))
+            val pcm = VoiceOpusMath.shortsToBytes(sineFrame(rate, 440.0, 0))
+            assertNotNull(sender.encodePcm20ms(pcm, 0, pcm.size))
+        }
+    }
 }
