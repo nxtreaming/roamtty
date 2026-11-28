@@ -26,6 +26,10 @@ import androidx.compose.ui.unit.dp
     val key = request.host.auth == "KEY"
     AlertDialog(onDismissRequest = dismiss, title = { Text(trf("连接 %s", request.host.name)) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (request.voice || request.reuseSessionId != null) {
+                val host = request.host
+                Text(host.username + "@" + host.target().endpoint)
+            }
             Text(if (key) tr("私钥口令仅用于本次连接；未加密私钥可留空。") else tr("密码仅用于本次连接，默认不保存。"))
             OutlinedTextField(secret, { secret = it }, label = { Text(if (key) tr("私钥口令（可留空）") else tr("SSH 密码")) }, visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(), singleLine = true,
                 modifier = Modifier.testTag("connection-secret"), trailingIcon = {

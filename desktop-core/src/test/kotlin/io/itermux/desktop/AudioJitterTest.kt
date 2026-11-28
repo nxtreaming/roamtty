@@ -6,6 +6,36 @@ import org.junit.Test
 
 /** The sound player's rules (iOS `AudioJitterTests`): a buffer as deep as the jitter, drops only for bursts, drift in the rate. */
 class AudioJitterTest {
+    @Test fun fillsTheMeasuredTrackThresholdBeforeDroppingBacklog() {
+        // API 26-30 defaults to the entire HAL ring. API 31+ can request a 20 ms threshold.
+        for (startMs in listOf(20, 240, 420)) {
+            val jitter = AudioJitter()
+            var queued = 0
+            var seq = 0L
+            while (queued < startMs) {
+                val filling = jitter.needsTrackFrames(seq * 20, 0, queued.toLong(), startMs)
+                val decision = jitter.arrive(seq * 20, seq, queued, false, fillingHardware = filling)
+                assertTrue("HAL threshold $startMs never filled at $queued ms", decision is AudioJitter.Decision.Play)
+                queued += 20 + (decision as AudioJitter.Decision.Play).cushionMs
+                assertEquals(AudioJitter.Decision.Drop, jitter.arrive(seq * 20, seq, queued, false, fillingHardware = true))
+                seq++
+            }
+            assertEquals(AudioJitter.Decision.Drop, jitter.arrive(seq * 20, seq, 421, false, fillingHardware = false))
+        }
+    }
+
+    @Test fun aStoppedPlayHeadCanRefillAfterTheUnderrunCounterWasAlreadyReported() {
+        val jitter = AudioJitter()
+        val threshold = 240
+        // The last buffered frames still advanced the head after the HAL reported an underrun.
+        assertEquals(false, jitter.needsTrackFrames(0, 500, 200, threshold))
+        assertEquals(false, jitter.needsTrackFrames(20, 510, 190, threshold))
+        assertEquals(false, jitter.needsTrackFrames(30, 510, 210, threshold))
+        assertTrue(jitter.needsTrackFrames(100, 510, 210, threshold))
+        assertEquals(false, jitter.needsTrackFrames(120, 510, 240, threshold))
+        assertEquals(false, jitter.needsTrackFrames(140, 530, 220, threshold))
+    }
+
     private class Run(var drops: Int = 0, var dries: Int = 0, var packets: Int = 0, var cushions: Int = 0,
         val backlogs: MutableList<Double> = mutableListOf(), val targets: MutableList<Int> = mutableListOf())
 

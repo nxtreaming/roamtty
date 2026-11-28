@@ -150,18 +150,22 @@ internal class ScreenActions(
                 if (request.desktopSmall) state.pipDesktopHostId = request.host.id
             }
             request.voice -> {
-                val targetSession = sessions.firstOrNull { it.id == request.voiceSessionId }
-                if (targetSession != null) {
+                val targetSession = request.voiceSession
+                val backend = request.voiceBackend
+                if (targetSession != null && backend != null && sessionById(targetSession.id) === targetSession &&
+                    request.voiceInputEpoch != null && targetSession.inputEpoch == request.voiceInputEpoch &&
+                    targetSession.state.value.phase == Phase.CONNECTED && resolveVoiceBackend(targetSession) == backend) {
                     launchVoice(
                         session = targetSession,
-                        host = request.host,
+                        originEpoch = request.voiceInputEpoch,
+                        login = request.host,
                         mode = request.voiceMode ?: VoiceMode.LIVE,
                         route = request.voiceRoute ?: AudioRoute.SPEAKER,
-                        backend = request.voiceBackend ?: resolveVoiceBackend(targetSession),
+                        backend = backend,
                         password = password,
                         passphrase = passphrase,
                     )
-                }
+                } else toast(tr("终端连接已变更，请在当前终端重新拨号"))
             }
             else -> start(request, password, passphrase)
         }
@@ -293,26 +297,30 @@ internal class ScreenActions(
         if (session.voiceAgent() == CodingAgent.CODEX) VoiceBackend.CODEX else VoiceBackend.AGY
 
     /** Starts an `agy` or `codex` voice session (asking for an unsaved SSH secret first if needed). */
-    fun startVoice(session: TerminalConnection, host: Host, mode: VoiceMode, route: AudioRoute) {
+    fun startVoice(session: TerminalConnection, mode: VoiceMode, route: AudioRoute) {
+        val host = session.host.sessionLogin(savedHost(session.host))
+        val epoch = session.inputEpoch ?: return
         val backend = resolveVoiceBackend(session)
         if (host.needsTypedSecret(app.vault)) {
             state.connectRequest = ConnectRequest(
                 host = host,
                 mode = SessionMode.SHELL,
                 voice = true,
-                voiceSessionId = session.id,
+                voiceSession = session,
+                voiceInputEpoch = epoch,
                 voiceMode = mode,
                 voiceRoute = route,
                 voiceBackend = backend,
             )
             return
         }
-        launchVoice(session, host, mode, route, backend)
+        launchVoice(session, epoch, host, mode, route, backend)
     }
 
     private fun launchVoice(
         session: TerminalConnection,
-        host: Host,
+        originEpoch: Long,
+        login: Host,
         mode: VoiceMode,
         route: AudioRoute,
         backend: VoiceBackend,
@@ -320,37 +328,34 @@ internal class ScreenActions(
         passphrase: String = "",
     ) {
         val bound = readyService() ?: return
+        val host = session.host.sessionLogin(login)
         val targetSessionId = session.id
+        fun ownsTerminal() = bound.sessions.value.any { it === session } && session.inputEpoch == originEpoch
+        if (!ownsTerminal()) return
+        fun writeOwnerKey(key: String) = ownsTerminal() && session.writeAgyKey(key, originEpoch)
         val ownerTmux = session.remoteSessionName.takeIf { session.mode == SessionMode.TMUX }
         // End any other active agy /voice session cleanly (F7) before VoiceRegistry hands over audio.
         bound.voices.live.forEach { existing ->
             if (existing.backend == VoiceBackend.AGY && existing.startKeySent && existing.sessionId != targetSessionId) {
-                val prevSession = sessionById(existing.sessionId)
-                if (prevSession != null && prevSession.state.value.phase == Phase.CONNECTED) {
-                    prevSession.write("\u001b[18~")
-                }
+                existing.writeOwnerKey("\u001b[18~")
             }
         }
         bound.startVoice(host, targetSessionId, password, passphrase, mode, route, backend, ownerTmux,
-            readCodexThread = session::readCodexThread) { _, _ ->
-            val target = sessionById(targetSessionId)
-            if (target == null || target.state.value.phase != Phase.CONNECTED) {
+            readCodexThread = {
+                if (ownsTerminal()) session.readCodexThread(originEpoch) else null
+            }) { _, _ ->
+            if (!ownsTerminal() || session.state.value.phase != Phase.CONNECTED) {
                 return@startVoice VoiceReadyOutcome.SESSION_GONE
             }
             if (backend == VoiceBackend.CODEX) {
-                if (target.voiceAgent() != CodingAgent.CODEX) {
+                if (session.voiceAgent() != CodingAgent.CODEX) {
                     return@startVoice VoiceReadyOutcome.AGY_EXITED
                 }
                 // Codex voice bridges directly over app-server WebRTC — no terminal hotkeys or loopback port checks.
                 return@startVoice VoiceReadyOutcome.INJECTED
             }
-            if (!target.isAgyActive()) {
-                return@startVoice VoiceReadyOutcome.AGY_EXITED
-            }
-            // Trigger agy's native interactive live voice hotkey (F6) once the bridge & ANTIGRAVITY_MIC are ready.
-            target.write("\u001b[17~")
-            VoiceReadyOutcome.INJECTED
-        }
+            if (writeOwnerKey("\u001b[17~")) VoiceReadyOutcome.INJECTED else VoiceReadyOutcome.AGY_EXITED
+        }.writeOwnerKey = ::writeOwnerKey
     }
 
     fun toggleVoiceMute(host: Host) {
@@ -358,10 +363,7 @@ internal class ScreenActions(
         val muted = voice.toggleMute() ?: return
         if (voice.backend == VoiceBackend.AGY) {
             // F6 pauses/resumes agy voice capture on the owning session only.
-            val target = sessionById(voice.sessionId)
-            if (target != null && target.state.value.phase == Phase.CONNECTED) {
-                target.write("\u001b[17~")
-            }
+            voice.writeOwnerKey("\u001b[17~")
             toast(tr(if (muted) "已静音（F6）" else "已恢复麦克风"))
         } else {
             toast(tr(if (muted) "已静音" else "已恢复麦克风"))
@@ -383,10 +385,7 @@ internal class ScreenActions(
         val voice = voiceOf(host.id)
         if (voice != null && voice.backend == VoiceBackend.AGY && voice.startKeySent) {
             // F7 ends agy's active voice mode only if the start key was actually sent to the owning connected session.
-            val target = sessionById(voice.sessionId)
-            if (target != null && target.state.value.phase == Phase.CONNECTED) {
-                target.write("\u001b[18~")
-            }
+            voice.writeOwnerKey("\u001b[18~")
         }
         service?.stopVoice(host.id)
     }

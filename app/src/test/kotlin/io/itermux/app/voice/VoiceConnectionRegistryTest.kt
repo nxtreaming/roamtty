@@ -1168,8 +1168,10 @@ class VoiceConnectionRegistryTest {
             override suspend fun probeDesktop(): HostDesktop = HostDesktop("no", "Darwin arm64", "roamtty-desktop 0.9.9 proto 1")
             override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
                 runScripts += script
-                if ("@roamtty_session" in script) {
-                    onLine("%1|$CODEX_THREAD|$CODEX_THREAD|/Users/v/work/app")
+                if ("codex current '%1'" in script) {
+                    onLine(CODEX_THREAD)
+                } else if ("@roamtty_session" in script) {
+                    onLine("%1|old-thread|old-thread|/Users/v/work/app")
                 } else if ("#{pane_id}" in script) onLine("%1")
                 return 0
             }
@@ -1200,7 +1202,7 @@ class VoiceConnectionRegistryTest {
             backend = VoiceBackend.CODEX,
             ownerTmuxSession = "roamtty-1",
         )
-        conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER) { CODEX_THREAD }
+        conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER) { error("A proven active pane needs no terminal input") }
         assertTrue(readyLatch.await(3, TimeUnit.SECONDS))
         assertTrue("expected --backend codex in $openedCommand", "--backend codex" in openedCommand)
         assertTrue("expected --codex-thread in $openedCommand", "--codex-thread $CODEX_THREAD" in openedCommand)
@@ -1311,6 +1313,34 @@ class VoiceConnectionRegistryTest {
         scope.cancel()
     }
 
+    @Test fun manualCodexStatusCannotBindAfterThePaneSwitchesThreads() = runBlocking {
+        val other = "11111111-abcd-4321-abcd-123456789012"
+        val currentReads = AtomicInteger()
+        val ended = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val remote = object : LocalVoiceHost() {
+            override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
+                when {
+                    "codex current" in script -> if (currentReads.incrementAndGet() == 1) return 1 else onLine(other)
+                    "@roamtty_session" in script -> onLine("%3|||/shared")
+                    "#{pane_id}" in script -> onLine("%3")
+                    "codex bind" in script -> error("The user changed threads before binding")
+                }
+                return 0
+            }
+            override suspend fun openStream(command: String): RemoteStream? = error("Stale conversation opened")
+        }
+        val conn = VoiceConnection(testHost(), "switched", scope, "", "", { emptyList() }, { _, _ -> error("unbound") },
+            { ended.countDown() }, transport = fakeTransport(remote), engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend() },
+            mainDispatcher = Dispatchers.Unconfined, backend = VoiceBackend.CODEX, ownerTmuxSession = "term1")
+        try {
+            conn.start(VoiceMode.LIVE, AudioRoute.EARPIECE) { CODEX_THREAD }
+            assertTrue(ended.await(3, TimeUnit.SECONDS))
+            assertEquals(2, currentReads.get())
+            assertTrue((conn.ui.value.phase as VoiceCallPhase.Failed).message.contains("/status"))
+        } finally { scope.cancel() }
+    }
+
     @Test fun codexHelloWithoutMediaFailsAndNeverRedials() = runBlocking {
         val stream = PipedRemoteStream()
         val opens = AtomicInteger()
@@ -1374,6 +1404,7 @@ class VoiceConnectionRegistryTest {
         val remote = object : LocalVoiceHost() {
             override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
                 when {
+                    "codex current" in script -> { onLine(old); return 1 }
                     "codex bind" in script -> binds += script
                     "@roamtty_session" in script -> onLine("%5|$old|$old|/shared")
                     "#{pane_id}" in script -> onLine("%5")

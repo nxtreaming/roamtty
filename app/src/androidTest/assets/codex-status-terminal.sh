@@ -16,12 +16,18 @@ prompt() {
 status_card 11111111-aaaa-4321-abcd-123456789012
 printf 'E2E_CODEX_STATUS_READY\r\n'
 draft=
+submitted=0
 prompt
 while IFS= read -rsn1 key; do
     case "$key" in
-        '') if [ "$draft" = '/status' ]; then status_card 22222222-bbbb-4321-abcd-123456789012; fi
+        '') if [ "$draft" = '/status' ]; then
+                status_card 22222222-bbbb-4321-abcd-123456789012
+                submitted=$((submitted + 1))
+                printf 'E2E_STATUS_SUBMITTED_%d\r\n' "$submitted"
+            fi
             draft= ;;
         $'\025') draft= ;;
+        /) sleep 1.8; draft+="$key" ;; # Simulate a busy TUI or a link with delayed echo.
         *) draft+="$key" ;;
     esac
     prompt

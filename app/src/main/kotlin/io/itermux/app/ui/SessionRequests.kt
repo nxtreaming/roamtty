@@ -20,9 +20,9 @@ internal fun launchRequest(host: Host, directory: String, agent: AgentLaunch?) =
 /** A fresh login on this card's host: a disconnected tmux session is ended on the server; see [SessionService.close]. */
 internal fun TerminalConnection.terminateRequest() = ConnectRequest(host, SessionMode.SHELL, terminateSessionId = id)
 
-/** Reconnects this card on [host], the saved copy when there is one: a password saved since then spares a prompt. */
-internal fun TerminalConnection.reconnectRequest(host: Host = this.host) =
-    ConnectRequest(host, mode, title.value, reuseSessionId = id)
+/** Reconnects this card to its original SSH login, reusing a password saved since it opened. */
+internal fun TerminalConnection.reconnectRequest(saved: Host = host) =
+    ConnectRequest(host.sessionLogin(saved), mode, title.value, reuseSessionId = id)
 
 /**
  * Opens the session [request] asks for: this card reconnected, or a new one. Then names it and queues its startup command.

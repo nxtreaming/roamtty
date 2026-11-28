@@ -314,6 +314,8 @@ internal class VoiceConnection(
     val micPort: Int? get() = activeMicPort
     /** True once the initial `F5`/`F6` start hotkey was actually sent to the owning `agy` session. */
     val startKeySent: Boolean get() = readyNotified
+    /** Main-thread writer bound to the original AGY terminal and its input generation. */
+    var writeOwnerKey: (String) -> Boolean = { false }
     /** Visible for unit tests: current SSH queued frame count on the active stream. */
     internal val currentSshQueued: Int get() = activeStream?.sshQueued?.get() ?: 0
 
@@ -805,12 +807,21 @@ internal class VoiceConnection(
         return value.takeIf { result == 0 }
     }
 
+    private suspend fun currentCodexThread(remote: RemoteHost, paneId: String): String? {
+        val lines = mutableListOf<String>()
+        val status = remote.run("sh \"\$HOME/.roamtty/agent-hook.sh\" codex current '$paneId' </dev/null\n", 4_000) {
+            lines += it.trim()
+        }
+        return lines.singleOrNull()?.takeIf { status == 0 && it.matches(codexSessionUuid) }
+    }
+
     private suspend fun resolveCodexTarget(remote: RemoteHost): Pair<String, String?>? {
         val paneId = paneValue(remote, "#{pane_id}")?.takeIf { it.matches(PANE_ID) }
         if (ownerTmuxSession != null && paneId == null) return null
-        // A TUI can /resume another loaded conversation without firing SessionStart. Even
-        // matching hook fields must be checked against the current terminal on the first dial.
-        val thread = withContext(mainDispatcher) {
+        // The pane's retained fields can survive /resume. The hook observes the active TUI now;
+        // older hosts and plain SSH can use a status card explicitly requested on the owning terminal.
+        val current = paneId?.takeUnless { windowsHost }?.let { currentCodexThread(remote, it) }
+        val thread = current ?: withContext(mainDispatcher) {
             if (closing) null else terminalThread?.invoke()
         }?.takeIf { it.matches(codexSessionUuid) } ?: return null
         if (closing) return null
@@ -818,8 +829,10 @@ internal class VoiceConnection(
         val format = "#{pane_id}|#{@roamtty_session}|#{@roamtty_codex_thread}|#{pane_current_path}"
         val pane = paneValue(remote, format)?.split('|', limit = 4) ?: return null
         if (pane.size != 4 || pane[0] != paneId) return null
-        if (pane[1] != thread || pane[2] != thread) {
-            remote.run("sh \"\$HOME/.roamtty/agent-hook.sh\" codex bind '$paneId' '$thread' </dev/null\n", 4_000) {}
+        if (current == null && !windowsHost) {
+            val latest = currentCodexThread(remote, paneId)
+            if (latest != null && latest != thread) return null
+            if (pane[1] != thread || pane[2] != thread) remote.run("sh \"\$HOME/.roamtty/agent-hook.sh\" codex bind '$paneId' '$thread' </dev/null\n", 4_000) {}
         }
         val cwd = pane[3].takeIf { it.isNotBlank() }
         return thread to cwd

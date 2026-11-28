@@ -910,6 +910,7 @@ internal object EnglishText {
         "语音插件启动失败" to "Voice plugin failed to start",
         "当前 agy 使用另一个语音端口，请结束其他通话并重新启动当前 agy 后再拨号" to "This agy process is using a different voice port. End other calls and restart agy in this terminal, then call again.",
         "当前 agy 未使用备用语音端口，请释放主机端口 24713 后重新拨号" to "Could not confirm the alternate voice port for this agy process. Free port 24713 on the host and call again.",
+        "终端连接已变更，请在当前终端重新拨号" to "The terminal connection changed. Call again from the current terminal.",
         "无法确认当前 Codex 对话，请在当前终端运行 /status 后重新拨号" to "Could not identify this Codex conversation. Run /status in this terminal, then call again.",
         "Codex 未建立音频连接，请检查主机网络后重新拨号" to "Codex could not establish its audio connection. Check the host network and call again.",
         "重连中…" to "Reconnecting…",

@@ -138,8 +138,6 @@ class VoiceDeviceLifecycleTest {
                     }
                     val opened = newRecordings.map { it.clientAudioSessionId }.toSet()
                     assertFalse("Capture unexpectedly woke the screen", power.isInteractive)
-                    setScreenAwake(true)
-                    activity.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
                     engine.silenceForHangup()
                     engine.release()
                     withContext(Dispatchers.Main) { service.stopVoice(host.id) }
@@ -147,6 +145,10 @@ class VoiceDeviceLifecycleTest {
                         while (manager.activeRecordingConfigurations.any { it.clientAudioSessionId in opened } ||
                             microphoneForeground()) delay(40)
                     }
+                    setScreenAwake(true)
+                    assertFalse("Microphone FGS restarted on wake", microphoneForeground())
+                    assertTrue("Audio HAL restarted capture on wake",
+                        manager.activeRecordingConfigurations.none { it.clientAudioSessionId in opened })
                     val finalChunks = chunks.get()
                     delay(150)
                     assertEquals("Capture continued after release", finalChunks, chunks.get())

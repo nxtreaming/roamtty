@@ -266,8 +266,8 @@ object AgentHooks {
 
     /**
      * `~/.roamtty/codex`: merges Roamtty's hooks into `${CODEX_HOME:-$HOME/.codex}/hooks.json` (preserving any user
-     * hooks), records their canonical-path trust hash in `config.toml`, then launches `codex` with zero `-c` overrides
-     * so Codex stays attached to its shared `app-server` daemon (required for full-duplex voice).
+     * hooks), records their canonical-path trust hash in `config.toml`, then launches the TUI through the shared hook
+     * which preserves its connection to the shared app-server daemon for full-duplex voice.
      */
     val codexLauncher: String by lazy {
         val specs = codexEvents.joinToString(" ") { (event, key, action) ->
@@ -280,7 +280,7 @@ object AgentHooks {
             "${hookCommand(CodingAgent.CODEX, "install")} $specs </dev/null",
             "export ROAMTTY_AGENT=codex",
             "${hookCommand(CodingAgent.CODEX, "start")} </dev/null",
-            "codex \"\$@\"",
+            "sh ~/.roamtty/agent-hook.sh codex launch \"\$@\"",
         ) + launcherEnd(CodingAgent.CODEX)).joinToString("\n", postfix = "\n")
     }
 

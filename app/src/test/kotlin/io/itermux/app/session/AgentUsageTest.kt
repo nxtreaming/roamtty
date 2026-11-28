@@ -679,6 +679,7 @@ case "${'$'}1" in
     case "${'$'}target:${'$'}fmt" in
       *=sess-active:*@roamtty_codex_start*) printf '/work/app\t1795870073\n' ;;
       *=sess-active:*) printf 'idle|1795870073|codex||\tsid-new\t${newFile.absolutePath}\t/work/app\t100\tsid-new\n' ;;
+      *=sess-gone:*) printf '\tsid-old\t${oldFile.absolutePath}\t/work/app\t101\tsid-old\n' ;;
       *=sess-fresh:*@roamtty_codex_start*) printf '/work/app\t1795879000\n' ;;
       *=sess-fresh:*) printf 'idle|1795870073|codex||\tsid-new\t${newFile.absolutePath}\t/work/app\t101\t\n' ;;
     esac ;;
@@ -713,6 +714,8 @@ esac
             val fresh = query("sess-fresh")
             assertNull("brand-new Codex pane must not borrow earlier rollout in same cwd", fresh?.contextUsed)
             assertNull(fresh?.contextPercent)
+            assertNull("an unbound pane cannot borrow the latest rollout", query("sess-missing")?.contextUsed)
+            assertNull("a pane without Codex status cannot use orphaned metadata", query("sess-gone")?.contextUsed)
         } finally {
             home.deleteRecursively()
         }

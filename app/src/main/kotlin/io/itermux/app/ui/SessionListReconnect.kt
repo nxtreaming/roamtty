@@ -31,7 +31,8 @@ internal fun ReconnectFromSessionList(visible: Boolean, service: SessionService?
         if (!visible || service == null) return@LaunchedEffect
         service.awaitRestoration()
         service.sessions.value.forEach { session ->
-            val host = hosts.firstOrNull { it.id == session.host.id } ?: return@forEach
+            val saved = hosts.firstOrNull { it.id == session.host.id } ?: return@forEach
+            val host = session.host.sessionLogin(saved)
             if (!loginUnattended(host)) return@forEach
             launch {
                 session.state.first { reconnectsFromList(it) && session.id !in retriedThisVisit }

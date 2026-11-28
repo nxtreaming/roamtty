@@ -43,7 +43,8 @@ internal data class ConnectRequest(
     val attach: String? = null,
     /** Credentials are for starting a voice bridge (`agy` or `codex`) on this host. */
     val voice: Boolean = false,
-    val voiceSessionId: String? = null,
+    val voiceSession: io.itermux.app.session.TerminalConnection? = null,
+    val voiceInputEpoch: Long? = null,
     val voiceMode: VoiceMode? = null,
     val voiceRoute: AudioRoute? = null,
     val voiceBackend: io.itermux.desktop.VoiceBackend? = null,
@@ -118,3 +119,7 @@ internal fun phaseLabel(phase: Phase) = when (phase) {
 
 /** The server [Host] reaches: sessions keep the copy they were opened with, so an edited host's old endpoint differs. */
 internal val Host.endpointKey get() = Triple(id, address, port)
+
+/** A terminal may reuse updated secrets only for the same saved host, SSH endpoint, user and authentication method. */
+internal fun Host.sessionLogin(saved: Host?): Host =
+    saved?.takeIf { it.endpointKey == endpointKey && it.username == username && it.auth == auth } ?: this

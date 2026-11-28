@@ -301,7 +301,7 @@ internal fun ColumnScope.TerminalRoute(active: TerminalConnection, sessions: Lis
                 desktopPipAudioActive = desktopPipAudioActive,
                 bluetoothAvailable = voiceUi.bluetoothAvailable,
                 checkBluetoothAvailable = actions::isBluetoothAudioAvailable,
-                onStart = { mode, route -> actions.startVoice(active, host, mode, route) },
+                onStart = { mode, route -> actions.startVoice(active, mode, route) },
                 onToggleMute = { actions.toggleVoiceMute(host) },
                 onCycleRoute = { actions.cycleVoiceRoute(host) },
                 onHangup = { actions.hangupVoice(host) },

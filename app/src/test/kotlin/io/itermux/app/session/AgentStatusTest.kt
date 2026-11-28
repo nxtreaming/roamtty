@@ -71,7 +71,87 @@ class AgentStatusTest {
             "SessionEnd").forEach { assertTrue(it, "'$it " in launcher) }
         assertTrue("Stop stop stop ${AgentHooks.codexHookHash("stop", "sh ~/.roamtty/agent-hook.sh codex stop")}" in launcher)
         assertTrue("export ROAMTTY_AGENT=codex\n" in launcher)
-        assertTrue("codex \"\$@\"\nstatus=\$?\nsh ~/.roamtty/agent-hook.sh codex end </dev/null\nexit \$status\n" in launcher)
+        assertTrue("sh ~/.roamtty/agent-hook.sh codex launch \"\$@\"\nstatus=\$?\nsh ~/.roamtty/agent-hook.sh codex end </dev/null\nexit \$status\n" in launcher)
+    }
+
+    @Test fun codexKeepsCustomTitleOrderAndHonorsDisabledTitles() {
+        val dir = Files.createTempDirectory("codex-title").toFile()
+        try {
+            val config = File(dir, "config.toml")
+            val script = File(dir, "agent-hook.sh").apply { writeText(AgentHooks.script) }
+            fun options(title: String): Pair<Int, String> {
+                config.writeText("[tui]\nterminal_title = $title\n")
+                val process = ProcessBuilder("sh", script.path, "codex", "title-options").apply {
+                    environment()["CODEX_HOME"] = dir.path
+                    directory(dir)
+                }.start()
+                return process.waitFor() to process.inputStream.bufferedReader().readText().trim()
+            }
+            val custom = """["thread-id", "project-name", "git-branch"]"""
+            assertEquals(0 to """tui.terminal_title=["thread-id", "project-name", "git-branch", "thread-title"]""", options(custom))
+            assertEquals(custom, config.readLines()[1].substringAfter("= "))
+            assertEquals(0 to """tui.status_line=["thread-id", "codex-version", "model-with-reasoning", "current-dir", "thread-name"]""", options("[]"))
+            assertEquals(1 to "", options("[]\nstatus_line = []"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun aNamedPaneCanResumeOnlyAUniqueMatchingThread() {
+        val dir = Files.createTempDirectory("codex-title-watch").toFile()
+        try {
+            val script = File(dir, "agent-hook.sh").apply { writeText(AgentHooks.script) }
+            val check = """
+                import os, pathlib, sqlite3, subprocess, sys, time
+                root = pathlib.Path(sys.argv[1])
+                def tmux(*args):
+                    return subprocess.check_output(["tmux", *args], text=True).strip()
+                pane = tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 40")
+                owner = str(os.getpid())
+                watcher = None
+                try:
+                    prefix = "11111111-1111-4111-8111-11111"
+                    named = prefix + "1234567"
+                    with sqlite3.connect(root / "state_5.sqlite") as db:
+                        db.execute("create table threads(id text primary key, rollout_path text)")
+                        db.execute("insert into threads values(?,?)", (named, "/tmp/my-rollout"))
+                    tmux("select-pane", "-t", pane, "-T", "my project | named thread | " + prefix + "...")
+                    tmux("set-option", "-p", "-t", pane, "@roamtty_codex_tracker", owner)
+                    tmux("set-option", "-p", "-t", pane, "@roamtty_codex_surface", "tui.terminal_title")
+                    tmux("set-option", "-p", "-t", pane, "@roamtty_codex_home", str(root))
+                    watcher = subprocess.Popen(["sh", sys.argv[2], "codex", "title-watch", owner, "tui.terminal_title"],
+                                               env={**os.environ, "TMUX_PANE": pane}, stdin=subprocess.DEVNULL)
+                    def await_thread(expected):
+                        fmt = "#{@roamtty_codex_thread}|#{@roamtty_session}|#{@roamtty_transcript}"
+                        for attempt in range(40):
+                            current = tmux("display-message", "-p", "-t", pane, fmt)
+                            if current == expected:
+                                return
+                            time.sleep(0.1)
+                        raise AssertionError((expected, current))
+                    await_thread(named + "|" + named + "|/tmp/my-rollout")
+                    # An authentic-looking title and matching cached IDs on a pane running sleep are insufficient.
+                    probe = subprocess.run(["sh", sys.argv[2], "codex", "current", pane], capture_output=True)
+                    assert probe.returncode != 0 and not probe.stdout
+                    with sqlite3.connect(root / "state_5.sqlite") as db:
+                        db.execute("insert into threads values(?,?)", (prefix + "7654321", "/tmp/other-rollout"))
+                    await_thread("||")
+                finally:
+                    if watcher:
+                        watcher.terminate()
+                        watcher.wait()
+                    tmux("kill-server")
+            """.trimIndent()
+            val probe = ProcessBuilder("python3", "-c", check, dir.path, script.path).apply {
+                redirectErrorStream(true)
+                environment()["TMUX_TMPDIR"] = dir.path
+                environment()["CODEX_HOME"] = dir.path
+                environment().remove("TMUX")
+            }.start()
+            assertEquals(probe.inputStream.bufferedReader().readText(), 0, probe.waitFor())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun parallelCodexInstallPreservesUserFilesIncludingInvalidConfigurations() {

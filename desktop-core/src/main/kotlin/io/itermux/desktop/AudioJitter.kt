@@ -28,6 +28,8 @@ class AudioJitter {
     private var lastArrivalMs: Long? = null
     private var lastSeq: Long? = null
     private var dropping = false
+    private var lastTrackHead = 0L
+    private var lastTrackAdvanceMs = 0L
     private var smoothed = MIN_TARGET_MS.toDouble()
     /** The rate's slow part: what the clocks' difference needs, learnt over seconds. */
     private var drift = 0.0
@@ -40,10 +42,23 @@ class AudioJitter {
         private set
 
     /**
+     * A new or stalled mixer must receive its actual start threshold before it can drain the queue.
+     * The HAL can report an underrun while its last samples are still advancing. Observe a stationary
+     * head for three packet periods to distinguish a stalled mixer from its normal batched updates.
+     */
+    fun needsTrackFrames(nowMs: Long, playHead: Long, queuedFrames: Long, startFrames: Int): Boolean {
+        if (playHead != lastTrackHead) {
+            lastTrackHead = playHead
+            lastTrackAdvanceMs = nowMs
+        }
+        return queuedFrames < startFrames && (playHead == 0L || nowMs - lastTrackAdvanceMs >= 3 * PACKET_MS)
+    }
+
+    /**
      * A packet numbered [seq] arrived at [nowMs]; [backlogMs] is what is written and not yet heard,
      * [ranDry] whether the player emptied since the last packet.
      */
-    fun arrive(nowMs: Long, seq: Long, backlogMs: Int, ranDry: Boolean): Decision {
+    fun arrive(nowMs: Long, seq: Long, backlogMs: Int, ranDry: Boolean, fillingHardware: Boolean = false): Decision {
         val o = nowMs - seq * PACKET_MS
         // A new `serve` numbers from 1 again: the old offsets say nothing about this one.
         if (count > 0 && kotlin.math.abs(o - offset[(head - 1 + WINDOW) % WINDOW]) > 1000) { count = 0; lastSeq = null }
@@ -61,6 +76,12 @@ class AudioJitter {
             dropping = false
             smoothed = targetMs.toDouble()
             return Decision.Play((targetMs - PACKET_MS - backlogMs).coerceAtLeast(0))
+        }
+        // A stopped mixer cannot consume backlog until the device's start threshold is
+        // reached. Continue feeding it; keep rejecting duplicate and stale sequences above.
+        if (fillingHardware) {
+            dropping = false
+            return Decision.Play(0)
         }
         if (ranDry) dropping = false
         if (backlogMs > targetMs + DROP_ABOVE_MS) dropping = true

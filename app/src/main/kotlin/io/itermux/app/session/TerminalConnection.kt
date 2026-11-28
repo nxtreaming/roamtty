@@ -114,6 +114,8 @@ class TerminalConnection(
     )
     val state = if (credentials != null) ssh.state else MutableStateFlow(ConnectionState(
         Phase.DISCONNECTED, RESTORED_MESSAGE)).asStateFlow()
+    /** Changes when a new remote TTY owns the input queue. */
+    val inputEpoch: Long? get() = ssh.inputEpoch.value
     val detectedSystem = ssh.detectedSystem
     /** SSH or mosh once connected; null before the first connection. */
     val transport = ssh.transport
@@ -325,9 +327,8 @@ class TerminalConnection(
                 Log.i(CONNECTION_LOG_TAG, "${host.name}#$sessionNumber output resumed after ${now - lastOutput} ms, view bound=${onScreenChanged != null}")
             lastOutput = now
             withContext(Dispatchers.Main.immediate) {
-                statusOutput?.append(bytes)
-                manualStatus?.let { if (it.isCurrent()) it.append(bytes) else manualStatus = null }
                 parser.append(bytes, bytes.size)
+                manualStatus?.let { if (!it.observe(bytes)) manualStatus = null }
                 updateSlashCommand()
                 revision.value++
                 onScreenChanged?.invoke()
@@ -375,65 +376,47 @@ class TerminalConnection(
         private val started = SystemClock.elapsedRealtime()
         private val output = StringBuilder()
         fun isCurrent() = ssh.inputEpoch.value == epoch && SystemClock.elapsedRealtime() - started < 30_000
-        fun append(bytes: ByteArray) {
+        private var proofScreen: List<String>? = null
+        private var cursorAtProof = 0 to 0
+        var thread: String? = null
+            private set
+
+        fun observe(bytes: ByteArray): Boolean {
+            if (!isCurrent()) return false
+            // A peer attached to the same pane can edit or switch threads without local input.
+            proofScreen?.let { return it == visibleRows() && cursorAtProof == (parser.cursorRow to parser.cursorCol) }
             output.append(bytes.toString(Charsets.UTF_8))
             if (output.length > 65_536) output.delete(0, output.length - 65_536)
-        }
-        fun thread(): String? {
-            if (!isCurrent() || !output.contains("Session")) return null
+            if (!output.contains("Session") || screenApp() != ScreenApp.CODEX) return true
             val history = parser.screen.activeTranscriptRows.coerceAtMost(80)
             val rows = (-history until parser.mRows).map { y ->
                 parser.screen.getSelectedText(0, y, parser.mColumns, y, false, false)
             }
-            return codexStatusThread(rows, output.toString())
+            thread = codexStatusThread(rows, output.toString())
+            if (thread != null) {
+                proofScreen = visibleRows()
+                cursorAtProof = parser.cursorRow to parser.cursorCol
+            }
+            return true
         }
     }
 
-    private var statusOutput: StatusResponse? = null
     private var manualStatus: StatusResponse? = null
-    private var userInputRevision = 0L
 
-    /** Examines a manually requested /status or queries a fresh one at an empty Codex prompt. Runs on Main. */
-    suspend fun readCodexThread(): String? {
-        if (statusOutput != null || state.value.phase != Phase.CONNECTED || voiceAgent() != CodingAgent.CODEX) return null
-        manualStatus?.thread()?.let { return it }
-        val epoch = ssh.inputEpoch.value ?: return null
-        val rows = visibleRows()
-        val row = parser.cursorRow
-        val line = rows[row]
-        val cursor = parser.cursorCol
-        if (line.take(cursor).trim() != "›") return null
-        // Codex draws a dim suggestion at an empty cursor. A draft with the cursor at its start is not empty.
-        for (col in cursor until minOf(line.length, parser.mColumns)) {
-            if (!line[col].isWhitespace() && (TextStyle.decodeEffect(parser.screen.getStyleAt(row, col)) and
-                    TextStyle.CHARACTER_ATTRIBUTE_DIM) == 0) return null
+    /** Observes one fresh, explicitly submitted /status on this TTY. Voice never writes to the Codex prompt. */
+    suspend fun readCodexThread(expectedEpoch: Long? = inputEpoch): String? {
+        val response = manualStatus ?: return null
+        if (response.epoch != expectedEpoch || !response.isCurrent() || state.value.phase != Phase.CONNECTED) return null
+        withTimeoutOrNull(4_000) {
+            revision.first { manualStatus !== response || response.thread != null || !response.isCurrent() }
         }
-        // Never submit extra lines of a draft. Limit the check to Codex's input box when framed.
-        val below = rows.drop(row + 1)
-        val border = below.indexOfFirst { it.trim().matches(Regex("─{3,}")) }
-        if (border >= 0 && below.take(border).any { it.isNotBlank() }) return null
-        if (border < 0 && below.any { text ->
-                val footer = text.trim()
-                footer.isNotEmpty() && !footer.contains("? for shortcuts") &&
-                    !(footer.startsWith("GPT-", ignoreCase = true) && " · " in footer)
-            }) return null
-        val inputRevision = userInputRevision
-        statusOutput = StatusResponse(epoch)
-        try {
-            if (!ssh.write("/status".toByteArray(), epoch)) return null
-            val typed = withTimeoutOrNull(1500) {
-                revision.first { visibleRows()[parser.cursorRow].trim() == "› /status" }
-            } ?: return null
-            val fresh = StatusResponse(epoch)
-            statusOutput = fresh
-            if (userInputRevision != inputRevision || revision.value != typed || !ssh.write("\r".toByteArray(), epoch)) return null
-            var thread: String? = null
-            withTimeoutOrNull(4_000) { revision.first { thread = fresh.thread(); thread != null } }
-            return thread
-        } finally {
-            statusOutput = null
-        }
+        if (manualStatus !== response || !response.isCurrent()) return null
+        return response.thread?.also { manualStatus = null }
     }
+
+    /** Sends an AGY voice control only to the input queue on which this call began. */
+    fun writeAgyKey(key: String, epoch: Long): Boolean =
+        inputEpoch == epoch && isAgyActive() && ssh.write(key.toByteArray(), epoch)
 
     /** Whether Antigravity CLI (`agy`) is currently active in this terminal (must be called on Main). */
     fun isAgyActive(): Boolean = isAgyActive(agentStatus.value, launchedAgent.value, agentPolled.value, screenApp())
@@ -450,9 +433,9 @@ class TerminalConnection(
     }
 
     private fun writeUserInput(bytes: ByteArray, status: StatusResponse? = null): Boolean {
-        userInputRevision++
-        manualStatus = status
-        return ssh.write(bytes)
+        manualStatus = null
+        if (status == null) return ssh.write(bytes)
+        return ssh.write(bytes, status.epoch).also { if (it) manualStatus = status }
     }
     override fun writeCodePoint(prependEscape: Boolean, codePoint: Int) {
         if (!Character.isValidCodePoint(codePoint)) return

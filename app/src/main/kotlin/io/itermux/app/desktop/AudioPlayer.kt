@@ -37,6 +37,9 @@ internal class AudioPlayer {
     /** Sound waiting to be heard, in ms: what the track still holds. */
     @Volatile var queuedMs = 0
         private set
+    /** PCM frames consumed by the current AudioTrack, measured at its playback head. */
+    @Volatile var playedFrames = 0L
+        private set
     /** The backlog the jitter buffer aims for now. */
     @Volatile var targetMs = 0
         private set
@@ -92,7 +95,10 @@ internal class AudioPlayer {
             val activeTrack = track!!
             // A track that ran dry (the host fell silent) leaves the mixer and comes back only once this much
             // is written: by default its whole buffer, which a backlog held under the drop line never reached.
-            if (startThreshold) runCatching { activeTrack.setStartThresholdInFrames(RATE / 1000 * AudioJitter.PACKET_MS) }
+            val startFrames = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { activeTrack.setStartThresholdInFrames(RATE / 1000 * AudioJitter.PACKET_MS) }
+                    .getOrNull()?.takeIf { it > 0 } ?: activeTrack.bufferSizeInFrames
+            } else activeTrack.bufferSizeInFrames
             Log.i(TAG, "audio started: ${activeCodec.name}, track buffer ${activeTrack.bufferSizeInFrames} frames")
             val jitter = AudioJitter()
             val info = MediaCodec.BufferInfo()
@@ -100,7 +106,7 @@ internal class AudioPlayer {
             var underruns = 0
             var rate = RATE
             var pcm = ByteArray(0)
-            fun inTrack() = (written - (activeTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL)).coerceAtLeast(0)
+            fun trackHead() = activeTrack.playbackHeadPosition.toLong() and 0xffffffffL
             try {
                 activeTrack.play()
                 while (!Thread.currentThread().isInterrupted) {
@@ -108,15 +114,18 @@ internal class AudioPlayer {
                     // Ran dry: the track's own count, not the play head reaching what was written (it moves
                     // in the mixer's steps, which reads as empty for a moment in normal playback).
                     val ran = activeTrack.underrunCount
-                    val decision = jitter.arrive(arrived, next.seq, (inTrack() * 1000 / RATE).toInt(), ran > underruns)
+                    val head = trackHead()
+                    val ranDry = ran > underruns
+                    val queued = (written - head).coerceAtLeast(0L)
+                    val fillingHardware = jitter.needsTrackFrames(System.nanoTime() / 1_000_000, head, queued, startFrames)
+                    val decision = jitter.arrive(arrived, next.seq, (queued * 1000 / RATE).toInt(), ranDry, fillingHardware)
                     underruns = ran
                     targetMs = jitter.targetMs
                     if (decision == AudioJitter.Decision.Drop) { dropped++; continue }
                     val cushion = (decision as AudioJitter.Decision.Play).cushionMs
                     if (cushion > 0) {
                         val silence = ByteArray(msToBytes(cushion))
-                        activeTrack.write(silence, 0, silence.size)
-                        written += silence.size / 4
+                        written += activeTrack.write(silence, 0, silence.size).coerceAtLeast(0) / 4
                         cushions++
                     }
                     val want = (RATE * jitter.rate).toInt()
@@ -134,13 +143,13 @@ internal class AudioPlayer {
                         if (info.size > 0) {
                             if (pcm.size < info.size) pcm = ByteArray(info.size)
                             activeCodec.getOutputBuffer(out)!!.apply { position(info.offset); get(pcm, 0, info.size) }
-                            activeTrack.write(pcm, 0, info.size)
-                            written += info.size / 4
+                            written += activeTrack.write(pcm, 0, info.size).coerceAtLeast(0) / 4
                             measure(pcm, info.size)
                         }
                         activeCodec.releaseOutputBuffer(out, false)
                     }
-                    queuedMs = (inTrack() * 1000 / RATE).toInt()
+                    playedFrames = trackHead()
+                    queuedMs = ((written - playedFrames).coerceAtLeast(0) * 1000 / RATE).toInt()
                 }
             } catch (_: InterruptedException) {
             } catch (e: Exception) {
