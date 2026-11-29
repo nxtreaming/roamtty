@@ -1,5 +1,6 @@
 package io.itermux.app.session
 
+import android.annotation.SuppressLint
 import android.content.Context
 import androidx.core.content.edit
 import io.itermux.app.data.Host
@@ -69,6 +70,7 @@ internal class SessionJournal(context: Context) {
     }.getOrDefault(emptyList())
 
     /** On first upgrade an edit may arrive before the service has rewritten the old journal. */
+    @SuppressLint("UseKtx") // The KTX edit helper discards commit()'s success flag.
     fun rememberSourceBeforeEdit(host: Host) = synchronized(writeLock) {
         val items = runCatching { JSONArray(preferences.getString("sessions", "[]")) }.getOrNull() ?: return@synchronized
         var changed = false

@@ -46,6 +46,8 @@ import java.util.UUID
 /** The translation key of the notification title: English needs its own singular. */
 internal fun sessionCountKey(count: Int): String = if (count == 1) "1 个会话" else "%d 个会话"
 
+// The caller supplies SDK_INT, so both inlined flags are gated by their real platform version.
+@SuppressLint("InlinedApi")
 internal fun sessionForegroundType(sdk: Int, microphone: Boolean): Int {
     val base = if (sdk >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
     return if (sdk >= 30 && microphone) base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else base

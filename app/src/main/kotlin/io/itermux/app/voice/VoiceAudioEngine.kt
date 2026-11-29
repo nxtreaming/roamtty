@@ -70,7 +70,7 @@ internal interface VoiceAudioBackend {
  *   with live Bluetooth device / SCO disconnect monitoring and AudioFocus suspension/resume.
  */
 internal class VoiceAudioEngine(
-    private val context: Context,
+    context: Context,
     private val onMicChunk: (streamId: Long, pcm: ByteArray, offset: Int, length: Int) -> Unit,
     private val onMicLevel: (Float) -> Unit,
     private val onSpeakerLevel: (Float) -> Unit,
@@ -78,7 +78,8 @@ internal class VoiceAudioEngine(
     private val onBluetoothAvailableChanged: (Boolean) -> Unit = {},
     private val onRouteChanged: (AudioRoute) -> Unit = {},
 ) : VoiceAudioBackend {
-    private val audioManager = context.getSystemService(AudioManager::class.java)
+    private val applicationContext = context.applicationContext
+    private val audioManager = applicationContext.getSystemService(AudioManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionLock = Any()
     private val ownerToken = Any()
@@ -538,7 +539,7 @@ internal class VoiceAudioEngine(
             scoReceiver = receiver
             runCatching {
                 ContextCompat.registerReceiver(
-                    context,
+                    applicationContext,
                     receiver,
                     IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED),
                     ContextCompat.RECEIVER_EXPORTED,
@@ -605,7 +606,7 @@ internal class VoiceAudioEngine(
             }
         }
         commDeviceListener = listener
-        runCatching { audioManager.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener) }
+        runCatching { audioManager.addOnCommunicationDeviceChangedListener(applicationContext.mainExecutor, listener) }
             .onFailure { Log.w(TAG, "addOnCommunicationDeviceChangedListener failed", it) }
     }
 
@@ -618,7 +619,7 @@ internal class VoiceAudioEngine(
             unregisterCommunicationDeviceListenerApi31()
         }
         scoReceiver?.let { receiver ->
-            runCatching { context.unregisterReceiver(receiver) }
+            runCatching { applicationContext.unregisterReceiver(receiver) }
         }
         scoReceiver = null
         scoWasActive = false
@@ -635,7 +636,7 @@ internal class VoiceAudioEngine(
     @SuppressLint("MissingPermission")
     override fun startMic(streamId: Long, sampleRate: Int, channels: Int): Boolean {
         if (hungUp.get()) return false
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Log.w(TAG, "startMic denied: missing RECORD_AUDIO")
             return false
         }
