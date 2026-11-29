@@ -59,8 +59,10 @@ def main():
                         print("E2E_VOICE_MEDIA_OK", flush=True)
                         started = True
                 elif b"\x1b[18~" in pending:
+                    pending.clear()
+                    connections.close()
+                    started = False
                     print("E2E_VOICE_HANGUP_OK", flush=True)
-                    return
                 elif b"\n" in pending or b"\r" in pending:
                     print("agent got:", pending.decode(errors="replace").strip(), flush=True)
                     return
