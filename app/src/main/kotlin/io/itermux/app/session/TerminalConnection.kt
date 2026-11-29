@@ -73,6 +73,10 @@ class TerminalConnection(
     /** Active `ANTIGRAVITY_MIC` endpoint for this host while a voice channel is open, or null. */
     private val antigravityMic: () -> String? = { null },
 ) : TerminalOutput(), TerminalSession {
+    /** Legacy cards carry a candidate SSH login until the user confirms its address and account. */
+    var sourceConfirmed: Boolean = true
+        internal set
+
     val pending = MutableStateFlow<PendingPrompt?>(null)
     val inputWarning = MutableStateFlow<String?>(null)
     val revision = MutableStateFlow(0L)
@@ -114,6 +118,8 @@ class TerminalConnection(
     )
     val state = if (credentials != null) ssh.state else MutableStateFlow(ConnectionState(
         Phase.DISCONNECTED, RESTORED_MESSAGE)).asStateFlow()
+    /** Changes when a new remote TTY owns the input queue. */
+    val inputEpoch: Long? get() = ssh.inputEpoch.value
     val detectedSystem = ssh.detectedSystem
     /** SSH or mosh once connected; null before the first connection. */
     val transport = ssh.transport
@@ -268,9 +274,9 @@ class TerminalConnection(
         val kind = CodingAgent.fromCommand(mutableAgentStatus.value?.agent) ?: launchedAgent.value ?: return false
         val cmd = kind.compactCommand ?: return false
         val beforeCtx = mutableAgentUsage.value?.contextUsed
-        if (!ssh.write(pasteInput(cmd).toByteArray(Charsets.UTF_8))) return false
+        if (!writeUserInput(pasteInput(cmd).toByteArray(Charsets.UTF_8))) return false
         delay(120)
-        val sent = ssh.write("\r".toByteArray())
+        val sent = writeUserInput("\r".toByteArray())
         if (sent) {
             compactRefreshJob?.cancel()
             compactRefreshJob = scope.launch {
@@ -295,7 +301,7 @@ class TerminalConnection(
      */
     suspend fun approveAgent(): Boolean {
         if (state.value.phase != Phase.CONNECTED || pollAgentStatus()?.state != AgentStatus.State.WAITING) return false
-        return ssh.write("\r".toByteArray())
+        return writeUserInput("\r".toByteArray())
     }
 
     /**
@@ -308,9 +314,9 @@ class TerminalConnection(
         val line = text.replace(WHITESPACE_RUN, " ").trim()
         if (line.isEmpty() || state.value.phase != Phase.CONNECTED) return false
         if (pollAgentStatus()?.state != AgentStatus.State.IDLE) return false
-        if (!ssh.write(pasteInput(line).toByteArray(Charsets.UTF_8))) return false
+        if (!writeUserInput(pasteInput(line).toByteArray(Charsets.UTF_8))) return false
         delay(150)
-        return ssh.write("\r".toByteArray())
+        return writeUserInput("\r".toByteArray())
     }
     private val mutableCommonCommands = MutableStateFlow<CommonCommandsState>(CommonCommandsState.Idle)
     val commonCommands = mutableCommonCommands.asStateFlow()
@@ -326,6 +332,7 @@ class TerminalConnection(
             lastOutput = now
             withContext(Dispatchers.Main.immediate) {
                 parser.append(bytes, bytes.size)
+                manualStatus?.let { if (!it.observe(bytes)) manualStatus = null }
                 updateSlashCommand()
                 revision.value++
                 onScreenChanged?.invoke()
@@ -362,9 +369,58 @@ class TerminalConnection(
     }
     /** Which agent, if any, is in front: read from the visible screen when asked. */
     fun screenApp(): ScreenApp {
-        val rows = List(parser.mRows) { row -> parser.screen.getSelectedText(0, row, parser.mColumns, row, false, false) }
-        return ScreenApp.detect(rows, parser.cursorRow)
+        return ScreenApp.detect(visibleRows(), parser.cursorRow)
     }
+
+    private fun visibleRows() = List(parser.mRows) { row ->
+        parser.screen.getSelectedText(0, row, parser.mColumns, row, false, false)
+    }
+
+    private inner class StatusResponse(val epoch: Long) {
+        private val started = SystemClock.elapsedRealtime()
+        private val output = StringBuilder()
+        fun isCurrent() = ssh.inputEpoch.value == epoch && SystemClock.elapsedRealtime() - started < 30_000
+        private var proofScreen: List<String>? = null
+        private var cursorAtProof = 0 to 0
+        var thread: String? = null
+            private set
+
+        fun observe(bytes: ByteArray): Boolean {
+            if (!isCurrent()) return false
+            // A peer attached to the same pane can edit or switch threads without local input.
+            proofScreen?.let { return it == visibleRows() && cursorAtProof == (parser.cursorRow to parser.cursorCol) }
+            output.append(bytes.toString(Charsets.UTF_8))
+            if (output.length > 65_536) output.delete(0, output.length - 65_536)
+            if (!output.contains("Session") || screenApp() != ScreenApp.CODEX) return true
+            val history = parser.screen.activeTranscriptRows.coerceAtMost(80)
+            val rows = (-history until parser.mRows).map { y ->
+                parser.screen.getSelectedText(0, y, parser.mColumns, y, false, false)
+            }
+            thread = codexStatusThread(rows, output.toString())
+            if (thread != null) {
+                proofScreen = visibleRows()
+                cursorAtProof = parser.cursorRow to parser.cursorCol
+            }
+            return true
+        }
+    }
+
+    private var manualStatus: StatusResponse? = null
+
+    /** Observes one fresh, explicitly submitted /status on this TTY. Voice never writes to the Codex prompt. */
+    suspend fun readCodexThread(expectedEpoch: Long? = inputEpoch): String? {
+        val response = manualStatus ?: return null
+        if (response.epoch != expectedEpoch || !response.isCurrent() || state.value.phase != Phase.CONNECTED) return null
+        withTimeoutOrNull(4_000) {
+            revision.first { manualStatus !== response || response.thread != null || !response.isCurrent() }
+        }
+        if (manualStatus !== response || !response.isCurrent()) return null
+        return response.thread?.also { manualStatus = null }
+    }
+
+    /** Sends an AGY voice control only to the input queue on which this call began. */
+    fun writeAgyKey(key: String, epoch: Long): Boolean =
+        inputEpoch == epoch && isAgyActive() && ssh.write(key.toByteArray(), epoch)
 
     /** Whether Antigravity CLI (`agy`) is currently active in this terminal (must be called on Main). */
     fun isAgyActive(): Boolean = isAgyActive(agentStatus.value, launchedAgent.value, agentPolled.value, screenApp())
@@ -372,7 +428,18 @@ class TerminalConnection(
     /** Which voice-capable coding agent (`AGY` or `CODEX`) is currently active in this terminal (must be called on Main). */
     fun voiceAgent(): CodingAgent? = voiceAgentFor(agentStatus.value, launchedAgent.value, agentPolled.value, screenApp())
     override fun write(data: ByteArray, offset: Int, count: Int) {
-        if (!ssh.write(data.copyOfRange(offset, offset + count))) inputWarning.value = tr(INPUT_NOT_SENT)
+        val bytes = data.copyOfRange(offset, offset + count)
+        val submitting = count == 1 && (bytes[0] == 13.toByte() || bytes[0] == 10.toByte())
+        val status = if (submitting && visibleRows()[parser.cursorRow].trim() == "› /status") {
+            ssh.inputEpoch.value?.let(::StatusResponse)
+        } else null
+        if (!writeUserInput(bytes, status)) inputWarning.value = tr(INPUT_NOT_SENT)
+    }
+
+    private fun writeUserInput(bytes: ByteArray, status: StatusResponse? = null): Boolean {
+        manualStatus = null
+        if (status == null) return ssh.write(bytes)
+        return ssh.write(bytes, status.epoch).also { if (it) manualStatus = status }
     }
     override fun writeCodePoint(prependEscape: Boolean, codePoint: Int) {
         if (!Character.isValidCodePoint(codePoint)) return
@@ -388,7 +455,7 @@ class TerminalConnection(
     /** Explicit image insertion must not be lost to a disappearing CLI banner. */
     fun insertImagePath(path: String) {
         val input = pasteInput(CodexImageAttach.pathForPaste(path))
-        if (!ssh.write(input.toByteArray(Charsets.UTF_8))) throw IOException(tr(INPUT_NOT_SENT))
+        if (!writeUserInput(input.toByteArray(Charsets.UTF_8))) throw IOException(tr(INPUT_NOT_SENT))
     }
     /** [text] as the program reads a paste: wrapped in bracketed-paste marks when it asked for them. */
     private fun pasteInput(text: String) = if (parser.isBracketedPasteEnabled) "\u001b[200~$text\u001b[201~" else text
@@ -442,7 +509,7 @@ class TerminalConnection(
             return@launch
         }
         val input = ShellHistoryCommands.executionInput(command, parser.isBracketedPasteEnabled)
-        if (!ssh.write(input.toByteArray(Charsets.UTF_8))) {
+        if (!writeUserInput(input.toByteArray(Charsets.UTF_8))) {
             inputWarning.value = tr(INPUT_NOT_SENT)
             return@launch
         }

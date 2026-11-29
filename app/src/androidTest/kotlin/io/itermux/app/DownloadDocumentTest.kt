@@ -3,9 +3,7 @@ package io.itermux.app
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.net.Uri
 import android.os.SystemClock
-import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -40,33 +38,29 @@ class DownloadDocumentTest {
         }
         val name = mutableStateOf("")
         val result = AtomicReference<Uri?>()
-        val created = mutableListOf<Uri>()
+        val folder = DownloadPickerFolder(automation)
+        val packages = automation.documentPickerPackages()
         compose.setContent {
-            val picker = rememberLauncherForActivityResult(CreateDownloadDocument()) { result.set(it) }
+            val picker = rememberLauncherForActivityResult(CreateDownloadDocument { folder.document }) { result.set(it) }
             Button(onClick = { picker.launch(name.value) }, modifier = Modifier.testTag("save-download")) {
                 Text("Save download")
             }
         }
         try {
-            val prefix = "itermux-${UUID.randomUUID()}-"
+            // Keep fixture names within OEM editor limits so that the assertion measures the actual suffix.
+            val prefix = "itermux-${UUID.randomUUID().toString().take(12)}-"
             for (suffix in listOf("report.pdf", "image.PNG", "archive.tar.gz", "README", ".env", "中文 文件.txt")) {
                 val expected = prefix + suffix
                 result.set(null)
                 compose.runOnIdle { name.value = expected }
                 compose.onNodeWithTag("save-download").performClick()
                 val deadline = SystemClock.uptimeMillis() + 10_000
-                var clicked = false
-                while (!clicked && SystemClock.uptimeMillis() < deadline) {
-                    val button = automation.rootInActiveWindow
-                        ?.findAccessibilityNodeInfosByViewId("android:id/button1")
-                        ?.firstOrNull { it.isEnabled && it.isClickable }
-                    clicked = button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-                    if (!clicked) SystemClock.sleep(50)
+                val confirmation = DownloadPickerConfirmation(packages)
+                while (result.get() == null && SystemClock.uptimeMillis() < deadline) {
+                    confirmation.confirm(automation.rootInActiveWindow)
+                    SystemClock.sleep(50)
                 }
-                assertTrue("System save button is available", clicked)
-                while (result.get() == null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
                 val uri = requireNotNull(result.get()) { "System save picker did not return a document" }
-                created += uri
                 val actual = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)!!.use {
                     assertTrue(it.moveToFirst())
                     it.getString(0)
@@ -74,7 +68,7 @@ class DownloadDocumentTest {
                 assertEquals("The saved document must keep the remote filename", expected, actual)
             }
         } finally {
-            created.forEach { DocumentsContract.deleteDocument(resolver, it) }
+            folder.close()
             automation.serviceInfo = automation.serviceInfo.apply { flags = originalFlags }
         }
     }

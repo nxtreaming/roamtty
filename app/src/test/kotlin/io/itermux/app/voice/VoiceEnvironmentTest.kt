@@ -52,6 +52,11 @@ class VoiceEnvironmentTest {
         val expectedLiteral = PowerShell.literal("127.0.0.1:24713")
         assertTrue(decoded, "\$env:ANTIGRAVITY_MIC = $expectedLiteral;" in decoded)
 
+        for (script in listOf(psLauncher, decoded)) {
+            assertTrue(script, "set-option -p -t \$roamttyPane '@roamtty_agy_mic' \$env:ANTIGRAVITY_MIC" in script)
+            assertTrue(script, "set-option -p -u -t \$roamttyPane '@roamtty_agy_mic'" in script)
+        }
+
         val defaultCmd = AgentLaunch(CodingAgent.AGY, "C:\\work\\app", AgentMode.STANDARD)
             .commandLine(session = null, antigravityMic = null)
         val defaultDecoded = String(Base64.getDecoder().decode(defaultCmd.substringAfter("-EncodedCommand ").trim()), Charsets.UTF_16LE)

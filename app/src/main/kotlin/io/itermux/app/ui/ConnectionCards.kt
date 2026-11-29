@@ -79,9 +79,11 @@ import io.itermux.ssh.HostPlugin
     val live = desktop == DesktopButton.CONNECTED || desktop == DesktopButton.POOR || desktop == DesktopButton.RECOVERING ||
         desktop == DesktopButton.CONNECTING
     val version = DesktopThumbnails.versions.collectAsStateWithLifecycle().value[host.id]
-    val picture by produceState<HostPicture?>(null, host.id, version, hasDesktop) {
-        value = if (!hasDesktop) null else withContext(Dispatchers.IO) {
-            DesktopThumbnails.load(context, host.id)?.let { HostPicture(it.asImageBitmap(), DesktopThumbnails.frosted(it).asImageBitmap()) }
+    val picture by key(host.id, host.address, host.port, host.username, host.auth) {
+        produceState<HostPicture?>(null, version, hasDesktop) {
+            value = if (!hasDesktop) null else withContext(Dispatchers.IO) {
+                DesktopThumbnails.load(context, host)?.let { HostPicture(it.asImageBitmap(), DesktopThumbnails.frosted(it).asImageBitmap()) }
+            }
         }
     }
     val shape = RoundedCornerShape(20.dp)

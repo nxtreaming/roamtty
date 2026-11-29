@@ -41,8 +41,6 @@ class Server(paramiko.ServerInterface):
             time.sleep(30)
         if mode in ("reject-probe", "reject-probe-delayed") and frozen.is_set():
             # Like OpenSSH with MaxSessions 1: the live PTY keeps working, extra channels are refused.
-            if mode == "reject-probe-delayed":
-                time.sleep(1.2)
             return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
         return paramiko.OPEN_SUCCEEDED
 
@@ -68,6 +66,10 @@ class Server(paramiko.ServerInterface):
             channel.recv(1024)
             if mode in ("frozen", "reject-probe", "reject-probe-delayed") and self.attempt == 1:
                 frozen.set()
+                if mode == "reject-probe-delayed":
+                    reply = channel.recv(1024)
+                    if reply:
+                        channel.sendall(reply)
                 return
             if mode.startswith("exit"):
                 if mode == "exit-delayed":
@@ -94,6 +96,16 @@ def listen(port):
     return listener
 
 
+class DelayedRefusalTransport(paramiko.Transport):
+    def _send_message(self, message):
+        # Delay each refusal on its own. Blocking the transport thread queues the liveness
+        # probe behind unrelated host metadata requests and adds their delays together.
+        if message.asbytes()[:1] == paramiko.common.cMSG_CHANNEL_OPEN_FAILURE:
+            threading.Timer(1.2, super()._send_message, args=(message,)).start()
+        else:
+            super()._send_message(message)
+
+
 def serve(client, attempt):
     if mode == "timeout" and attempt == 2:
         time.sleep(2)
@@ -102,7 +114,8 @@ def serve(client, attempt):
     if mode == "handshake-eof" and attempt == 2:
         client.close()
         return
-    transport = paramiko.Transport(client)
+    transport_type = DelayedRefusalTransport if mode == "reject-probe-delayed" else paramiko.Transport
+    transport = transport_type(client)
     transport.add_server_key(replacement_key if mode == "host-key" and attempt > 1 else key)
     try:
         transport.start_server(server=Server(transport, attempt))

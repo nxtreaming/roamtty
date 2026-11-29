@@ -43,7 +43,8 @@ internal data class ConnectRequest(
     val attach: String? = null,
     /** Credentials are for starting a voice bridge (`agy` or `codex`) on this host. */
     val voice: Boolean = false,
-    val voiceSessionId: String? = null,
+    val voiceSession: io.itermux.app.session.TerminalConnection? = null,
+    val voiceInputEpoch: Long? = null,
     val voiceMode: VoiceMode? = null,
     val voiceRoute: AudioRoute? = null,
     val voiceBackend: io.itermux.desktop.VoiceBackend? = null,

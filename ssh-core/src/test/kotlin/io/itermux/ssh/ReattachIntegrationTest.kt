@@ -10,6 +10,7 @@ import java.io.File
 import java.io.OutputStream
 import java.net.SocketException
 import java.util.concurrent.TimeUnit
+import kotlin.time.measureTime
 
 /** Real SSH handshakes over loopback. Skips when Python 3/paramiko is unavailable. */
 class ReattachIntegrationTest {
@@ -42,10 +43,12 @@ class ReattachIntegrationTest {
         }
     }
 
-    private suspend fun awaitReady(output: Channel<String>) = withTimeout(15_000) {
+    private suspend fun awaitReady(output: Channel<String>) =
+        awaitOutput(output, "READY:${Tmux.attachCommand("itermux-reattach-regression")}\r\n")
+
+    private suspend fun awaitOutput(output: Channel<String>, expected: String) = withTimeout(15_000) {
         val received = StringBuilder()
-        val ready = "READY:${Tmux.attachCommand("itermux-reattach-regression")}\r\n"
-        while (!received.contains(ready)) {
+        while (!received.contains(expected)) {
             received.append(output.receive())
         }
     }
@@ -99,10 +102,13 @@ class ReattachIntegrationTest {
 
     @Test fun delayedRefusalStillProvesTheServerAnswered() = scenario("reject-probe-delayed") { ssh, worker, output ->
         delay(300)
-        ssh.verifyAlive(timeoutMs = 2_000)
+        val elapsed = measureTime { ssh.verifyAlive(timeoutMs = 2_000) }
+        assertTrue("The server must delay this probe's refusal", elapsed.inWholeMilliseconds >= 1_000)
         assertEquals(Phase.CONNECTED, ssh.state.value.phase)
         assertTrue(worker.isActive)
-        assertTrue(output.tryReceive().isFailure)
+        val marker = "original-pty\r"
+        assertTrue(ssh.write(marker.toByteArray()))
+        awaitOutput(output, marker)
     }
 
     @Test fun immediateSocketWriteFailureClosesTheFrozenTransport() = scenario("frozen") { ssh, _, output ->

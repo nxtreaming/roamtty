@@ -1,6 +1,7 @@
 package io.itermux.app.ui
 
 import io.itermux.app.data.Host
+import io.itermux.app.data.sessionLogin
 import io.itermux.app.session.AgentLaunch
 import io.itermux.app.session.CodingAgent
 import io.itermux.app.session.StartDirectory
@@ -28,6 +29,17 @@ class SessionRequestsTest {
         assertEquals(agent.reportsStatus, request.agentHooks)
         assertEquals(agent.agent, request.agent)
         assertNull(request.reuseSessionId)
+    }
+
+    @Test fun reconnectAndVoiceKeepCredentialsOnTheirOriginalSshLogin() {
+        val saved = host.copy(name = "renamed", encryptedPassword = byteArrayOf(1, 2))
+        assertSame(saved, host.sessionLogin(saved))
+        for (changed in listOf(saved.copy(address = "10.0.0.3"), saved.copy(port = 2222),
+                saved.copy(username = "another-user"), saved.copy(auth = "KEY"), saved.copy(id = "another-card"))) {
+            assertSame(host, host.sessionLogin(changed))
+            assertNull(host.sessionLogin(changed).encryptedPassword)
+        }
+        assertSame(host, host.sessionLogin(null))
     }
 
     @Test fun endpointKeyFollowsAddressEdits() {

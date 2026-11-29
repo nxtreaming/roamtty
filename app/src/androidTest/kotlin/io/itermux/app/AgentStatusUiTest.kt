@@ -59,7 +59,8 @@ class AgentStatusUiTest {
             val hook = "sh ~/.roamtty/agent-hook.sh codex"
             withContext(Dispatchers.Main) {
                 // Started, before any prompt: idle, awaiting one.
-                session.runWhenConnected("[ -x ~/.roamtty/codex ] && $hook start </dev/null; sleep 15; " +
+                // Direct hooks from the tmux TUI inherit this marker from the Codex launcher.
+                session.runWhenConnected("export ROAMTTY_AGENT=codex; [ -x ~/.roamtty/codex ] && $hook start </dev/null; sleep 15; " +
                     "printf '{\"prompt\":\"refactor the parser\"}' | $hook prompt; " +
                     "printf '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"make test\"}}' | $hook tool; sleep 20; " +
                     // Then a new prompt: working on, with no command yet.
@@ -88,7 +89,7 @@ class AgentStatusUiTest {
                         .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                 }
             }
-            val working = withTimeout(40_000) { session.agentStatus.first { it?.state == AgentStatus.State.WORKING } }!!
+            val working = withTimeout(40_000) { session.agentStatus.first { it?.state == AgentStatus.State.WORKING && it.tool == "Bash" } }!!
             check(working.tool == "Bash" && working.detail == "make test" && working.task == "refactor the parser" &&
                 working.directory.isNotEmpty()) { "$working" }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("home-session-${session.id}").fetchSemanticsNodes().isNotEmpty() }

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.*
@@ -45,9 +46,7 @@ class DownloadDestinationTest {
     private var previousGrants = emptySet<Uri>()
     private var previousFlags = 0
 
-    private fun shell(command: String) {
-        android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { it.readBytes() }
-    }
+    private val pickerPackages by lazy { automation.documentPickerPackages() }
 
     @Before fun prepare() {
         previousPreferences = preferences.all
@@ -55,12 +54,12 @@ class DownloadDestinationTest {
         preferences.edit().clear().commit()
         previousFlags = automation.serviceInfo.flags
         automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
-        shell("mkdir -p $localPath/alternate")
+        automation.pickerShell("mkdir -p $localPath/alternate")
     }
 
     @After fun cleanup() {
         // Only this test's UUID-named directory is removed.
-        shell("rm -rf $localPath")
+        automation.pickerShell("rm -rf $localPath")
         resolver.persistedUriPermissions.filter { it.uri !in previousGrants }.forEach {
             resolver.releasePersistableUriPermission(it.uri,
                 (if (it.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
@@ -72,56 +71,64 @@ class DownloadDestinationTest {
 
     private fun waitForPicker() {
         compose.waitForIdle()
-        val deadline = SystemClock.uptimeMillis() + 10_000
+        val deadline = SystemClock.uptimeMillis() + 15_000
         while (SystemClock.uptimeMillis() < deadline) {
-            if (automation.rootInActiveWindow?.packageName?.toString()?.contains("documentsui") == true) return
+            if (automation.rootInActiveWindow?.packageName?.toString() in pickerPackages) return
             SystemClock.sleep(50)
         }
-        fail("Expected the system file picker")
+        fail("Expected picker $pickerPackages, foreground was ${automation.rootInActiveWindow?.packageName}")
     }
+
+    private fun click(node: AccessibilityNodeInfo?): Boolean =
+        generateSequence(node) { it.parent }.firstOrNull { it.isEnabled && it.isClickable }
+            ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
 
     private fun acceptPicker(child: String? = null) {
         waitForPicker()
         if (child != null) {
-            val deadline = SystemClock.uptimeMillis() + 10_000
+            val deadline = SystemClock.uptimeMillis() + 15_000
             var opened = false
             while (!opened && SystemClock.uptimeMillis() < deadline) {
-                var node = automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(child)?.firstOrNull { it.text?.toString() == child }
-                while (node != null && !node.isClickable) node = node.parent
-                opened = node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                val root = automation.rootInActiveWindow
+                if (root?.packageName?.toString() in pickerPackages) {
+                    // ColorOS inserts a hard line break in a long filename's accessibility text.
+                    val rows = root?.findAccessibilityNodeInfosByText(child.take(12)).orEmpty()
+                        .filter { it.text?.toString()?.replace("\n", "") == child }
+                    // A chooser can expose the same folder as both a breadcrumb and a list row.
+                    opened = click(rows.firstOrNull { it.viewIdResourceName?.endsWith("/file_list_item_title") == true } ?: rows.firstOrNull())
+                }
                 if (!opened) SystemClock.sleep(50)
             }
             assertTrue("Folder $child should be selectable", opened)
-            SystemClock.sleep(250)
+            automation.waitForIdle(200, 2_000)
         }
-        val deadline = SystemClock.uptimeMillis() + 10_000
+        val confirmation = DownloadPickerConfirmation(pickerPackages)
+        val deadline = SystemClock.uptimeMillis() + 15_000
         while (SystemClock.uptimeMillis() < deadline) {
             val root = automation.rootInActiveWindow
-            if (root != null && !root.packageName.toString().contains("documentsui") &&
-                !root.packageName.toString().contains("permissioncontroller")) return
-            root?.findAccessibilityNodeInfosByViewId("android:id/button1")
-                ?.firstOrNull { it.isEnabled && it.isClickable }?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val owner = root?.packageName?.toString()
+            if (owner == context.packageName || owner == instrumentation.context.packageName) return
+            confirmation.confirm(root)
             SystemClock.sleep(100)
         }
-        fail("System picker did not close")
+        fail("System picker did not close, foreground was ${automation.rootInActiveWindow?.packageName}")
     }
 
-    private fun cancelPicker() {
+    private fun cancelPicker(session: TerminalConnection) {
         waitForPicker()
-        val deadline = SystemClock.uptimeMillis() + 10_000
-        while (SystemClock.uptimeMillis() < deadline) {
-            val packageName = automation.rootInActiveWindow?.packageName?.toString()
-            if (packageName == context.packageName) return
-            // Back first navigates out of a nested folder before dismissing DocumentsUI.
-            if (packageName?.contains("documentsui") == true) {
+        val deadline = SystemClock.uptimeMillis() + 25_000
+        while (!session.transfers.downloadDialog && SystemClock.uptimeMillis() < deadline) {
+            val owner = automation.rootInActiveWindow?.packageName?.toString()
+            if (owner in pickerPackages) {
                 automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                // Global back is asynchronous. Wait for the window transition before another back,
-                // otherwise a stale DocumentsUI root can cause us to close the test Activity too.
-                automation.waitForIdle(500, 3_000)
-            }
-            SystemClock.sleep(250)
+                // Back navigates up one directory on some pickers. Give the activity result time
+                // to reopen the actual download sheet before acting on a potentially stale window.
+                val next = SystemClock.uptimeMillis() + 1_000
+                while (!session.transfers.downloadDialog && SystemClock.uptimeMillis() < next) SystemClock.sleep(50)
+            } else SystemClock.sleep(50)
         }
-        fail("System picker was not canceled")
+        assertTrue("Picker cancellation should reopen the download sheet, foreground was ${automation.rootInActiveWindow?.packageName}",
+            session.transfers.downloadDialog)
     }
 
     private suspend fun withSession(action: suspend (TerminalConnection, List<DownloadItem>) -> Unit) {
@@ -175,7 +182,7 @@ class DownloadDestinationTest {
         return result.downloads
     }
 
-    private fun contents(tree: Uri): Map<String, String> {
+    private fun documents(tree: Uri): Map<String, Uri> {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         return resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)!!.use { cursor ->
@@ -183,10 +190,14 @@ class DownloadDestinationTest {
                 while (cursor.moveToNext()) {
                     if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) continue
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0))
-                    put(cursor.getString(1), resolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+                    put(cursor.getString(1), uri)
                 }
             }
         }
+    }
+
+    private fun contents(tree: Uri): Map<String, String> = documents(tree).mapValues { (_, document) ->
+        resolver.openInputStream(document)!!.bufferedReader().use { it.readText() }
     }
 
     @Test fun defaultPersistsAcrossRecreationAndSingleBatchDownloadsWhileSaveAsStaysTemporary() = runBlocking {
@@ -209,14 +220,28 @@ class DownloadDestinationTest {
             assertEquals(files.drop(1).map { "$expectedDirectory/${it.name}" }, batch.map { it.localPath })
             assertEquals(files.map { it.name }.toSet(), contents(tree).keys)
 
+            val originalText = "original fixture content"
+            resolver.openOutputStream(documents(tree).getValue(files.first().name), "wt")!!.use { it.write(originalText.toByteArray()) }
             compose.runOnIdle { selected.value = files.take(1) }
             compose.onNodeWithTag("save-as-download").performClick()
             acceptPicker()
             val saveAs = completed(session, 1).single()
             assertEquals(tree, DownloadDirectory(context).uri)
-            assertEquals(2, contents(tree).values.count { it == files.first().name }) // No overwrite.
+            assertEquals(originalText, contents(tree)[files.first().name])
             assertNotEquals(first.localPath, saveAs.localPath)
-            assertEquals(files.first().name, contents(tree)[saveAs.localPath!!.substringAfterLast('/')])
+            val savedLocation = requireNotNull(saveAs.localPath)
+            val savedUri = Uri.parse(savedLocation)
+            val savedName = if (savedUri.scheme == "content") {
+                resolver.query(savedUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)!!.use {
+                    assertTrue(it.moveToFirst())
+                    it.getString(0)
+                }
+            } else java.io.File(savedLocation).name
+            val afterSave = contents(tree)
+            val newNames = afterSave.keys - files.map { it.name }.toSet()
+            val newSizes = newNames.associateWith { afterSave.getValue(it).toByteArray().size }
+            assertEquals("Save as must create one document in the selected directory. New document sizes: $newSizes", setOf(savedName), newNames)
+            assertEquals(files.first().name, contents(tree)[savedName])
 
             compose.runOnIdle { selected.value = files.drop(1) }
             compose.onNodeWithTag("save-as-download").performClick()
@@ -239,7 +264,7 @@ class DownloadDestinationTest {
             resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             assertFalse(DownloadDirectory(context).isAvailable(tree))
             compose.onNodeWithTag("default-download").performClick()
-            cancelPicker()
+            cancelPicker(session)
             compose.waitUntil(10_000) {
                 runCatching { compose.onAllNodesWithTag("download-confirm").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
             }
@@ -259,11 +284,16 @@ class DownloadDestinationTest {
             compose.onNodeWithTag("settings-download-change").performClick()
             acceptPicker(folderName)
             compose.waitUntil(10_000) { DownloadDirectory(context).uri != null }
-            val original = requireNotNull(DownloadDirectory(context).uri)
-            compose.onNodeWithTag("settings-download-change").performClick()
+            // Another visible screen can still be awaiting its SharedPreferences callback.
+            val alreadyOpen = DownloadDirectory(context)
+            val original = requireNotNull(alreadyOpen.uri)
+            val ready = hasTestTag("settings-download-change") and isEnabled()
+            compose.waitUntil(10_000) { compose.onAllNodes(ready).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(ready).performClick()
             acceptPicker("alternate")
             compose.waitUntil(10_000) { DownloadDirectory(context).uri != original }
             val changed = requireNotNull(DownloadDirectory(context).uri)
+            assertEquals("A download started before its UI refresh must use the new directory", changed, alreadyOpen.uri)
             compose.onNodeWithTag("default-download").performClick()
             completed(session, 1)
             assertEquals(files.first().name, contents(changed)[files.first().name])
@@ -271,7 +301,7 @@ class DownloadDestinationTest {
                 DocumentsContract.buildDocumentUriUsingTree(changed, DocumentsContract.getTreeDocumentId(changed)))
             assertFalse(DownloadDirectory(context).isAvailable(changed))
             compose.onNodeWithTag("default-download").performClick()
-            cancelPicker()
+            cancelPicker(session)
             compose.waitUntil(10_000) {
                 runCatching { compose.onAllNodesWithTag("download-confirm").fetchSemanticsNodes().isNotEmpty() }.getOrDefault(false)
             }
@@ -294,7 +324,8 @@ class DownloadDestinationTest {
             acceptPicker("alternate")
             compose.waitUntil(10_000) { DownloadDirectory(context).uri != original }
             val changed = requireNotNull(DownloadDirectory(context).uri)
-            compose.onNodeWithTag("download-destination").assert(hasText("$folderName/alternate", substring = true))
+            val newDestination = hasTestTag("download-destination") and hasText("$folderName/alternate", substring = true)
+            compose.waitUntil(10_000) { compose.onAllNodes(newDestination).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("download-confirm").performClick()
             completed(session, 1) // No picker: the new default is used directly.
             assertEquals(files.first().name, contents(changed)[files.first().name])

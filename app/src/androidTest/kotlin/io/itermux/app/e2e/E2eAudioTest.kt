@@ -174,6 +174,12 @@ w.writeframes(b"".join(struct.pack("<hh", int(8000 * math.sin(i * 440 * 2 * math
         assertEquals("no packets while off", stopped, player.packets)
         toggleSound()
         compose.waitUntil(15_000) { player.packets > stopped + 50 }
+        val firstHead = player.playedFrames
+        compose.waitUntil(10_000) {
+            player.playedFrames >= firstHead + 48_000 &&
+                player.level.crossings in 860..900 && player.level.rms in 5000..6300
+        }
+        E2e.metric("desktop_audio_resumed_frames", player.playedFrames - firstHead, "frames")
 
         // Leaving the page pauses the desktop and its sound; coming back resumes both.
         click("desktop-rail-operations")

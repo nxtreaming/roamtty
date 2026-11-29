@@ -647,7 +647,7 @@ esac
         }
     }
 
-    @Test fun codexUnboundPaneUsesCodexStartWindowWithoutBorrowingOlderSession() {
+    @Test fun codexPaneOnlyReadsItsConfirmedThread() {
         val home = Files.createTempDirectory("roamtty-codex-start").toFile()
         try {
             val binDir = File(home, "bin").apply { mkdirs() }
@@ -678,9 +678,10 @@ case "${'$'}1" in
     target="${'$'}4"; fmt="${'$'}5"
     case "${'$'}target:${'$'}fmt" in
       *=sess-active:*@roamtty_codex_start*) printf '/work/app\t1795870073\n' ;;
-      *=sess-active:*) printf 'idle|1795870073|codex||\t\t\t/work/app\t100\n' ;;
+      *=sess-active:*) printf 'idle|1795870073|codex||\tsid-new\t${newFile.absolutePath}\t/work/app\t100\tsid-new\n' ;;
+      *=sess-gone:*) printf '\tsid-old\t${oldFile.absolutePath}\t/work/app\t101\tsid-old\n' ;;
       *=sess-fresh:*@roamtty_codex_start*) printf '/work/app\t1795879000\n' ;;
-      *=sess-fresh:*) printf 'idle|1795879000|codex||\t\t\t/work/app\t101\n' ;;
+      *=sess-fresh:*) printf 'idle|1795870073|codex||\tsid-new\t${newFile.absolutePath}\t/work/app\t101\t\n' ;;
     esac ;;
   list-panes)
     printf 'sess-active\t\nsess-fresh\t\n' ;;
@@ -702,17 +703,19 @@ esac
                 return AgentUsageCollector.parseSession(text)
             }
 
-            // Unbound pane started at 1795870073 matches rollout-new (created at 1795870075), getting exact context & tokens.
+            // A confirmed pane gets its own context and tokens.
             val active = query("sess-active")!!
             assertEquals(60_000L, active.contextUsed)
             assertEquals(258_400L, active.contextLimit)
             assertEquals(23, active.contextPercent)
             assertEquals("gpt-6.2-astra", active.formattedModel)
 
-            // Brand-new pane started LATER (1795879000) in same cwd must NOT borrow rollout-new or rollout-old.
+            // The same start time, directory and stale transcript are insufficient without a confirmed thread.
             val fresh = query("sess-fresh")
             assertNull("brand-new Codex pane must not borrow earlier rollout in same cwd", fresh?.contextUsed)
             assertNull(fresh?.contextPercent)
+            assertNull("an unbound pane cannot borrow the latest rollout", query("sess-missing")?.contextUsed)
+            assertNull("a pane without Codex status cannot use orphaned metadata", query("sess-gone")?.contextUsed)
         } finally {
             home.deleteRecursively()
         }

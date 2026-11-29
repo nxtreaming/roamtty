@@ -2,6 +2,7 @@ package io.itermux.app.voice
 
 import io.itermux.app.ItermuxApp
 import io.itermux.app.data.Host
+import io.itermux.app.data.hasSameLoginAs
 import io.itermux.desktop.AudioRoute
 import io.itermux.desktop.VoiceBackend
 import io.itermux.desktop.VoiceCallPhase
@@ -31,7 +32,7 @@ internal data class VoiceNotice(val hostId: String, val sessionId: String, val m
  */
 internal class VoiceRegistry private constructor(
     private val scope: CoroutineScope,
-    private val tmuxSessionsForHost: (String) -> List<String>,
+    private val tmuxSessionsForHost: (Host) -> List<String>,
     private val onChange: () -> Unit,
     private val fullConnectionFactory: (
         host: Host,
@@ -49,7 +50,7 @@ internal class VoiceRegistry private constructor(
 ) {
     constructor(
         scope: CoroutineScope,
-        tmuxSessionsForHost: (String) -> List<String>,
+        tmuxSessionsForHost: (Host) -> List<String>,
         onChange: () -> Unit,
         connectionFactory: (
             host: Host,
@@ -74,7 +75,7 @@ internal class VoiceRegistry private constructor(
     constructor(
         app: ItermuxApp,
         scope: CoroutineScope,
-        tmuxSessionsForHost: (String) -> List<String>,
+        tmuxSessionsForHost: (Host) -> List<String>,
         onChange: () -> Unit,
     ) : this(
         scope = scope,
@@ -109,13 +110,13 @@ internal class VoiceRegistry private constructor(
     val notices: SharedFlow<VoiceNotice> = mutableNotices.asSharedFlow()
 
     /** Monotonic per-host generation so a superseded connection's async `VoiceEnvironment.clear()` never clobbers a new call. */
-    private val hostGenerations = ConcurrentHashMap<String, AtomicLong>()
+    private val hostGenerations = ConcurrentHashMap<Pair<String, String>, AtomicLong>()
 
     operator fun get(hostId: String): VoiceConnection? = mutable.value[hostId]
 
-    /** Active `ANTIGRAVITY_MIC` endpoint (`127.0.0.1:<port>`) for [hostId], or null when idle or running Codex voice. */
-    fun activeMicEndpoint(hostId: String): String? =
-        mutable.value[hostId]
+    /** Active `ANTIGRAVITY_MIC` endpoint (`127.0.0.1:<port>`) for [host], or null when idle or running Codex voice. */
+    fun activeMicEndpoint(host: Host): String? =
+        mutable.value[host.id]?.takeIf { it.host.hasSameLoginAs(host) }
             ?.takeIf { it.active && it.backend == VoiceBackend.AGY }
             ?.micPort
             ?.takeIf { it > 0 }
@@ -132,15 +133,18 @@ internal class VoiceRegistry private constructor(
         route: AudioRoute,
         backend: VoiceBackend = VoiceBackend.AGY,
         ownerTmuxSession: String? = null,
+        readCodexThread: (suspend () -> String?)? = null,
         onReady: (VoiceMode, Int) -> VoiceReadyOutcome,
     ): VoiceConnection {
-        val gen = hostGenerations.computeIfAbsent(host.id) { AtomicLong(0L) }.incrementAndGet()
+        val account = host.target().endpoint to host.username
+        val generation = hostGenerations.computeIfAbsent(account) { AtomicLong(0L) }
+        val gen = generation.incrementAndGet()
         val connection = fullConnectionFactory(
             host,
             sessionId,
             password,
             passphrase,
-            { tmuxSessionsForHost(host.id) },
+            { tmuxSessionsForHost(host) },
             onReady,
             ::onEnded,
             { msg ->
@@ -148,7 +152,7 @@ internal class VoiceRegistry private constructor(
                     mutableNotices.tryEmit(VoiceNotice(host.id, sessionId, msg))
                 }
             },
-            { hostGenerations[host.id]?.get() == gen },
+            { generation.get() == gen },
             backend,
             ownerTmuxSession,
         )
@@ -158,7 +162,7 @@ internal class VoiceRegistry private constructor(
             prev.clearSecrets()
             prev.hangup()
         }
-        connection.start(mode, route)
+        connection.start(mode, route, readCodexThread)
         onChange()
         return connection
     }

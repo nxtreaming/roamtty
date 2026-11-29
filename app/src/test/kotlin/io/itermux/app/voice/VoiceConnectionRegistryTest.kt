@@ -5,6 +5,7 @@ import io.itermux.app.login.PendingPrompt
 import io.itermux.desktop.*
 import io.itermux.ssh.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -25,6 +26,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class VoiceConnectionRegistryTest {
 
+    private companion object {
+        const val CODEX_THREAD = "00000000-0000-4000-8000-000000000001"
+    }
+
     private fun testHost(id: String = "host-1") = Host(
         id = id,
         name = "test-mac",
@@ -38,6 +43,7 @@ class VoiceConnectionRegistryTest {
         private val events: MutableList<String>? = null,
         private val bluetoothAvailable: Boolean = false,
         private val label: String = "engine",
+        private val onSpeakerFinish: ((() -> Unit) -> Unit) = { it() },
     ) : VoiceAudioBackend {
         override var muted: Boolean = false
         val released = AtomicBoolean(false)
@@ -65,7 +71,8 @@ class VoiceConnectionRegistryTest {
         override fun writeSpeaker(streamId: Long, pcm: ByteArray, offset: Int, length: Int) {}
         override fun writeSpeakerOpus(streamId: Long, packet: VoiceOpusPacket) { spkOpusPackets += packet }
         override fun speakerStats(streamId: Long, nowMs: Long): VoiceStats? = mockStats
-        override fun clearSpeaker(streamId: Long) {}
+        override fun clearSpeaker(streamId: Long, turn: Long?) = true
+        override fun finishSpeaker(streamId: Long, onDrained: () -> Unit) = onSpeakerFinish(onDrained)
         override fun stopSpeaker(streamId: Long?) {}
         override fun release() {
             if (releaseDelayMs > 0) Thread.sleep(releaseDelayMs)
@@ -74,9 +81,18 @@ class VoiceConnectionRegistryTest {
         }
     }
 
+    private open class LocalVoiceHost : RemoteHost {
+        override suspend fun probePlugins(): Set<HostPlugin>? = null
+        override suspend fun probeDesktop() = HostDesktop("no", "Linux x86_64", "roamtty-desktop 0.9.9 proto 1")
+        override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int = 0
+        override suspend fun runCommand(command: String, timeoutMs: Long, onLine: (String) -> Unit): Int = 0
+    }
+
     /** Bidirectional piped RemoteStream that records incoming client frames and detects close ordering. */
     private class PipedRemoteStream(
         private val events: MutableList<String>? = null,
+        private val beforeWrite: () -> Unit = {},
+        private val onClose: () -> Unit = {},
     ) : RemoteStream {
         val serverToClient = PipedOutputStream()
         override val input: InputStream = PipedInputStream(serverToClient, 64 * 1024)
@@ -88,7 +104,7 @@ class VoiceConnectionRegistryTest {
 
         override val output: OutputStream = object : OutputStream() {
             override fun write(b: Int) { rawOut.write(b) }
-            override fun write(b: ByteArray, off: Int, len: Int) { rawOut.write(b, off, len) }
+            override fun write(b: ByteArray, off: Int, len: Int) { beforeWrite(); rawOut.write(b, off, len) }
             override fun flush() { rawOut.flush() }
             override fun close() { rawOut.close() }
         }
@@ -131,6 +147,7 @@ class VoiceConnectionRegistryTest {
         override fun close() {
             if (!closed) {
                 closed = true
+                onClose()
                 events?.add("stream.close")
             }
             runCatching { serverToClient.close() }
@@ -414,7 +431,10 @@ class VoiceConnectionRegistryTest {
         val remoteB = object : RemoteHost {
             override suspend fun probePlugins(): Set<HostPlugin>? = null
             override suspend fun probeDesktop(): HostDesktop = HostDesktop("yes", "Linux x86_64", "roamtty-desktop 0.9.9 proto 1")
-            override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int = 0
+            override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
+                if ("@roamtty_agy_mic" in script) onLine("%1|127.0.0.1:24714")
+                return 0
+            }
             override suspend fun runCommand(command: String, timeoutMs: Long, onLine: (String) -> Unit): Int = 0
             override suspend fun openStream(command: String): RemoteStream {
                 streamB.sendLine(helloJson(port = 24714))
@@ -438,6 +458,7 @@ class VoiceConnectionRegistryTest {
                     isCurrentOwner = isOwner,
                     transport = fakeTransport(r),
                     engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend() },
+                    ownerTmuxSession = "roamtty-1",
                     shutdownGraceMs = 80L, mainDispatcher = Dispatchers.Unconfined,
                 )
             },
@@ -594,6 +615,10 @@ class VoiceConnectionRegistryTest {
         )
         conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER)
         assertTrue(readyLatch.await(3, TimeUnit.SECONDS))
+
+        serverToClient.write(DesktopProtocol.frame(VoiceProtocol.MIC_START, le(9) { putInt(1); putInt(16_000); put(1) }))
+        serverToClient.flush()
+        withTimeout(3_000) { conn.ui.first { it.activeMicStreamId == 1L } }
 
         // First chunk blocks the writer so subsequent chunks queue up.
         fun pcmWithSeq(seq: Int): ByteArray = ByteArray(VoiceProtocol.MIC_FRAME_CHUNK_BYTES).also {
@@ -785,7 +810,7 @@ class VoiceConnectionRegistryTest {
         assertNotNull(registry["host-1"])
 
         // Starting a call on host-2 must hang up host-1 so two calls never fight over Android audio.
-        val conn2 = registry.start(testHost("host-2"), "s-2", "", "", VoiceMode.LIVE, AudioRoute.BLUETOOTH) { _, _ ->
+        val conn2 = registry.start(testHost("host-2").copy(address = "127.0.0.2"), "s-2", "", "", VoiceMode.LIVE, AudioRoute.BLUETOOTH) { _, _ ->
             ready2.countDown()
             VoiceReadyOutcome.INJECTED
         }
@@ -1143,9 +1168,11 @@ class VoiceConnectionRegistryTest {
             override suspend fun probeDesktop(): HostDesktop = HostDesktop("no", "Darwin arm64", "roamtty-desktop 0.9.9 proto 1")
             override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
                 runScripts += script
-                if ("@roamtty_session" in script) {
-                    onLine("01a2-codex-tid|/Users/v/work/app")
-                }
+                if ("codex current '%1'" in script) {
+                    onLine(CODEX_THREAD)
+                } else if ("@roamtty_session" in script) {
+                    onLine("%1|old-thread|old-thread|/Users/v/work/app")
+                } else if ("#{pane_id}" in script) onLine("%1")
                 return 0
             }
             override suspend fun runCommand(command: String, timeoutMs: Long, onLine: (String) -> Unit): Int = 0
@@ -1175,10 +1202,10 @@ class VoiceConnectionRegistryTest {
             backend = VoiceBackend.CODEX,
             ownerTmuxSession = "roamtty-1",
         )
-        conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER)
+        conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER) { error("A proven active pane needs no terminal input") }
         assertTrue(readyLatch.await(3, TimeUnit.SECONDS))
         assertTrue("expected --backend codex in $openedCommand", "--backend codex" in openedCommand)
-        assertTrue("expected --codex-thread in $openedCommand", "--codex-thread 01a2-codex-tid" in openedCommand)
+        assertTrue("expected --codex-thread in $openedCommand", "--codex-thread $CODEX_THREAD" in openedCommand)
         assertTrue("expected --codex-cwd in $openedCommand", "--codex-cwd '/Users/v/work/app'" in openedCommand)
         assertFalse("codex must not pass --port: $openedCommand", "--port" in openedCommand)
         assertNull("codex must not expose an active ANTIGRAVITY_MIC port", conn.micPort)
@@ -1232,13 +1259,261 @@ class VoiceConnectionRegistryTest {
             mainDispatcher = Dispatchers.Unconfined,
             backend = VoiceBackend.CODEX,
         )
-        conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER)
+        conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER) { CODEX_THREAD }
         assertTrue(readyLatch.await(3, TimeUnit.SECONDS))
         assertEquals(1, installCount.get())
         assertEquals(2, openCount)
         conn.hangup()
         secondStream.closeServerStdout(0)
         scope.cancel()
+    }
+
+    @Test fun closingBlockedSshWritesReleasesAudioAndForcesTransportClose() = runBlocking {
+        val blocked = CountDownLatch(1)
+        val written = CountDownLatch(1)
+        val stream = PipedRemoteStream(beforeWrite = { blocked.countDown(); written.await() }, onClose = { written.countDown() })
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val audio = FakeAudioBackend()
+        val remote = object : LocalVoiceHost() {
+            override suspend fun openStream(command: String) = stream.apply { sendLine(helloJson()) }
+        }
+        val conn = VoiceConnection(testHost(), "blocked", scope, "", "", { emptyList() },
+            { _, _ -> VoiceReadyOutcome.INJECTED }, {}, transport = fakeTransport(remote),
+            engineFactory = { _, _, _, _, _, _ -> audio }, shutdownGraceMs = 80, mainDispatcher = Dispatchers.Unconfined)
+        try {
+            conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER)
+            assertTrue(blocked.await(3, TimeUnit.SECONDS))
+            conn.hangup()
+            withTimeout(1000) { while (!stream.closed || !audio.released.get()) delay(10) }
+        } finally {
+            written.countDown()
+            stream.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun codexWithoutOwnerBindingCannotSelectAnotherLoadedConversation() = runBlocking {
+        var opened = false
+        val ended = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val remote = object : LocalVoiceHost() {
+            override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
+                onLine("%3|$CODEX_THREAD||/shared-dir")
+                return 0
+            }
+            override suspend fun openStream(command: String): RemoteStream? { opened = true; return null }
+        }
+        val conn = VoiceConnection(testHost(), "unbound", scope, "", "", { emptyList() }, { _, _ -> error("unexpected ready") },
+            { ended.countDown() }, transport = fakeTransport(remote), engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend() },
+            mainDispatcher = Dispatchers.Unconfined, backend = VoiceBackend.CODEX, ownerTmuxSession = "term1")
+        conn.start(VoiceMode.LIVE, AudioRoute.EARPIECE)
+        assertTrue(ended.await(3, TimeUnit.SECONDS))
+        assertFalse(opened)
+        assertTrue((conn.ui.value.phase as VoiceCallPhase.Failed).message.contains("/status"))
+        scope.cancel()
+    }
+
+    @Test fun manualCodexStatusCannotBindAfterThePaneSwitchesThreads() = runBlocking {
+        val other = "11111111-abcd-4321-abcd-123456789012"
+        val currentReads = AtomicInteger()
+        val ended = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val remote = object : LocalVoiceHost() {
+            override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
+                when {
+                    "codex current" in script -> if (currentReads.incrementAndGet() == 1) return 1 else onLine(other)
+                    "@roamtty_session" in script -> onLine("%3|||/shared")
+                    "#{pane_id}" in script -> onLine("%3")
+                    "codex bind" in script -> error("The user changed threads before binding")
+                }
+                return 0
+            }
+            override suspend fun openStream(command: String): RemoteStream? = error("Stale conversation opened")
+        }
+        val conn = VoiceConnection(testHost(), "switched", scope, "", "", { emptyList() }, { _, _ -> error("unbound") },
+            { ended.countDown() }, transport = fakeTransport(remote), engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend() },
+            mainDispatcher = Dispatchers.Unconfined, backend = VoiceBackend.CODEX, ownerTmuxSession = "term1")
+        try {
+            conn.start(VoiceMode.LIVE, AudioRoute.EARPIECE) { CODEX_THREAD }
+            assertTrue(ended.await(3, TimeUnit.SECONDS))
+            assertEquals(2, currentReads.get())
+            assertTrue((conn.ui.value.phase as VoiceCallPhase.Failed).message.contains("/status"))
+        } finally { scope.cancel() }
+    }
+
+    @Test fun codexHelloWithoutMediaFailsAndNeverRedials() = runBlocking {
+        val stream = PipedRemoteStream()
+        val opens = AtomicInteger()
+        val ready = CountDownLatch(1)
+        val ended = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val remote = object : LocalVoiceHost() {
+            override suspend fun openStream(command: String) = stream.apply {
+                opens.incrementAndGet()
+                sendLine(helloJson(port = 0))
+            }
+        }
+        val conn = VoiceConnection(testHost(), "ice", scope, "", "", { emptyList() },
+            { _, _ -> ready.countDown(); VoiceReadyOutcome.INJECTED }, { ended.countDown() }, transport = fakeTransport(remote),
+            engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend() }, mainDispatcher = Dispatchers.Unconfined, backend = VoiceBackend.CODEX)
+        conn.start(VoiceMode.LIVE, AudioRoute.EARPIECE) { CODEX_THREAD }
+        assertTrue(ready.await(3, TimeUnit.SECONDS))
+        assertTrue("SDP hello alone is still connecting", conn.ui.value.isConnecting)
+        stream.closeServerStdout()
+        assertTrue(ended.await(3, TimeUnit.SECONDS))
+        assertTrue(conn.ui.value.phase is VoiceCallPhase.Failed)
+        assertEquals(1, opens.get())
+        scope.cancel()
+    }
+
+    @Test fun lateStartCannotReopenStoppedMic() = runBlocking {
+        val stream = PipedRemoteStream()
+        val ready = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val events = CopyOnWriteArrayList<String>()
+        val remote = object : LocalVoiceHost() {
+            override suspend fun openStream(command: String) = stream.apply { sendLine(helloJson()) }
+        }
+        val conn = VoiceConnection(testHost(), "late", scope, "", "", { emptyList() },
+            { _, _ -> ready.countDown(); VoiceReadyOutcome.INJECTED }, {}, transport = fakeTransport(remote),
+            engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend(events = events) }, mainDispatcher = Dispatchers.Unconfined)
+        try {
+            conn.start(VoiceMode.LIVE, AudioRoute.SPEAKER)
+            assertTrue(ready.await(3, TimeUnit.SECONDS))
+            stream.sendFrame(VoiceProtocol.MIC_STOP, le(4) { putInt(1) })
+            for (id in listOf(1, 2, 2)) stream.sendFrame(VoiceProtocol.MIC_START, le(9) { putInt(id); putInt(16_000); put(1) })
+            stream.sendFrame(DesktopProtocol.PING, le(8) { putLong(100) })
+            withTimeout(3_000) { while (stream.receivedFrames.none { it.type == DesktopProtocol.PONG }) delay(5) }
+            assertFalse("engine.startMic:1" in events)
+            assertEquals(1, events.count { it == "engine.startMic:2" })
+        } finally {
+            conn.hangup()
+            stream.close()
+            scope.cancel()
+        }
+    }
+
+    @Test fun staleMatchingHookFieldsAreRefreshedOnceAndResumeUsesPinnedTarget() = runBlocking {
+        val old = "11111111-abcd-4321-abcd-123456789012"
+        val streams = List(3) { PipedRemoteStream() }
+        val now = java.util.concurrent.atomic.AtomicLong(1_000L)
+        val commands = CopyOnWriteArrayList<String>()
+        val binds = CopyOnWriteArrayList<String>()
+        val probes = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val remote = object : LocalVoiceHost() {
+            override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
+                when {
+                    "codex current" in script -> { onLine(old); return 1 }
+                    "codex bind" in script -> binds += script
+                    "@roamtty_session" in script -> onLine("%5|$old|$old|/shared")
+                    "#{pane_id}" in script -> onLine("%5")
+                }
+                return 0
+            }
+            override suspend fun openStream(command: String): RemoteStream {
+                val stream = streams[commands.size]
+                stream.sendLine(helloJson(port = 0))
+                commands += command
+                return stream
+            }
+        }
+        val conn = VoiceConnection(testHost(), "pinned", scope, "", "", { emptyList() },
+            { _, _ -> VoiceReadyOutcome.INJECTED }, {}, transport = fakeTransport(remote),
+            engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend() }, mainDispatcher = Dispatchers.Unconfined,
+            backend = VoiceBackend.CODEX, ownerTmuxSession = "test", clockMs = now::get)
+        try {
+            conn.start(VoiceMode.LIVE, AudioRoute.EARPIECE) { probes.incrementAndGet(); CODEX_THREAD }
+            withTimeout(3000) { while (commands.isEmpty()) delay(10) }
+            streams.first().sendFrame(VoiceProtocol.MIC_START, le(9) { putInt(42); putInt(16_000); put(1) })
+            withTimeout(3000) { conn.ui.first { it.activeMicStreamId == 42L } }
+            streams.first().closeServerStdout()
+            withTimeout(5000) { while (commands.size < 2) delay(10) }
+            assertEquals(1, probes.get())
+            assertTrue(binds.single().contains("codex bind '%5' '$CODEX_THREAD'"))
+            assertTrue(commands.all { "--codex-thread $CODEX_THREAD" in it && old !in it && "--codex-cwd '/shared'" in it })
+            assertTrue("--resume sess-1" in commands.last())
+
+            // Both resumed attachments complete signaling, then lose ICE before any media starts.
+            now.addAndGet(140_000)
+            streams[1].closeServerStdout()
+            withTimeout(5000) { while (commands.size < 3) delay(10) }
+            assertTrue(conn.ui.value.resuming)
+            now.addAndGet(151_000)
+            streams[2].closeServerStdout()
+            withTimeout(3000) { conn.ui.first { it.phase is VoiceCallPhase.Failed } }
+            assertEquals(3, commands.size)
+            assertEquals(1, probes.get())
+        } finally {
+            conn.hangup()
+            streams.forEach { it.close() }
+            scope.cancel()
+        }
+    }
+
+    @Test fun agyPortMismatchesInEitherDirectionNeverSendF6OrChangeTheEnvironment() = runBlocking {
+        for ((startedPort, offeredPort) in listOf(24713 to 32000, 32000 to 24713)) {
+            val stream = PipedRemoteStream()
+            val ended = CountDownLatch(1)
+            val commands = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val remote = object : LocalVoiceHost() {
+                override suspend fun run(script: String, timeoutMs: Long, onLine: (String) -> Unit): Int {
+                    commands += script
+                    if ("@roamtty_agy_mic" in script) onLine("%1|127.0.0.1:$startedPort")
+                    return 0
+                }
+                override suspend fun openStream(command: String) = stream.apply { sendLine(helloJson(port = offeredPort)) }
+            }
+            val conn = VoiceConnection(testHost(), "wrong-port", scope, "", "", { emptyList() },
+                { _, _ -> error("sent F6 to an unconfirmed AGY") }, { ended.countDown() }, transport = fakeTransport(remote),
+                engineFactory = { _, _, _, _, _, _ -> FakeAudioBackend() }, mainDispatcher = Dispatchers.Unconfined,
+                ownerTmuxSession = "test")
+            try {
+                conn.start(VoiceMode.LIVE, AudioRoute.EARPIECE)
+                assertTrue(stream.shutdownReceived.await(3, TimeUnit.SECONDS))
+                stream.closeServerStdout()
+                assertTrue(ended.await(3, TimeUnit.SECONDS))
+                assertTrue(conn.ui.value.phase is VoiceCallPhase.Failed)
+                assertTrue(commands.none { "/voice-mic" in it })
+            } finally {
+                stream.close()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test fun naturalSpeakerStopWaitsForTheHardwareDrainBeforeEndingTheCall() = runBlocking {
+        val stream = PipedRemoteStream()
+        val drain = CompletableDeferred<() -> Unit>()
+        val ended = CountDownLatch(1)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val audio = FakeAudioBackend(onSpeakerFinish = { drain.complete(it) })
+        val remote = object : LocalVoiceHost() {
+            override suspend fun openStream(command: String) = stream.apply { sendLine(helloJson()) }
+        }
+        val conn = VoiceConnection(testHost(), "tail", scope, "", "", { emptyList() },
+            { _, _ -> VoiceReadyOutcome.INJECTED }, { ended.countDown() }, transport = fakeTransport(remote),
+            engineFactory = { _, _, _, _, _, _ -> audio }, mainDispatcher = Dispatchers.Unconfined,
+            remoteEndGraceMs = 15, shutdownGraceMs = 30)
+        try {
+            conn.start(VoiceMode.LIVE, AudioRoute.EARPIECE)
+            withTimeout(3000) { conn.ui.first { it.micPort == 24713 } }
+            stream.sendFrame(VoiceProtocol.SPK_START, le(9) { putInt(1); putInt(24_000); put(1) })
+            stream.sendFrame(VoiceProtocol.SPK_AUDIO, le(8) { putInt(1); putInt(42) })
+            stream.sendFrame(VoiceProtocol.SPK_STOP, le(4) { putInt(1) })
+            val finish = withTimeout(3000) { drain.await() }
+            stream.closeServerStdout()
+            delay(60)
+            assertEquals(1L, conn.ui.value.activeSpkStreamId)
+            assertTrue(conn.active)
+            finish()
+            assertTrue(ended.await(2, TimeUnit.SECONDS))
+            assertFalse(conn.active)
+        } finally {
+            stream.close()
+            scope.cancel()
+        }
     }
 
     private fun fakeTransport(

@@ -11,6 +11,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.ServiceTestRule
 import io.itermux.app.MainActivity
 import io.itermux.app.data.Host
+import io.itermux.app.data.credentialsFor
+import io.itermux.app.login.PendingPrompt
+import io.itermux.app.login.pageLogin
 import io.itermux.app.dropOnPetShortcut
 import io.itermux.app.e2e.E2e.app
 import io.itermux.app.e2e.E2e.isOn
@@ -21,6 +24,8 @@ import io.itermux.app.session.sessionListPath
 import io.itermux.ssh.HostPlugin
 import io.itermux.ssh.Phase
 import io.itermux.ssh.SessionMode
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -83,6 +88,19 @@ class E2eFeatureTest {
         if (!E2e.exists(compose, hasTestTag("home-pager"))) backToHome()
         click("home-tab-sessions")
         compose.waitUntil(5_000) { E2e.exists(compose, hasTestTag("home-tab-sessions") and isSelected()) }
+    }
+
+    private fun rotateAndWaitForLayout(orientation: Int) {
+        compose.activityRule.scenario.onActivity { it.requestedOrientation = orientation }
+        val landscape = orientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        // During rotation Compose can still see the outgoing window and wait forever for its next frame.
+        compose.waitUntil(8_000) {
+            compose.runOnUiThread {
+                val window = compose.activity.window.decorView
+                window.isAttachedToWindow && window.width > 0 && window.height > 0 &&
+                    if (landscape) window.width > window.height else window.height > window.width
+            }
+        }
     }
 
     private fun backToHome() {
@@ -688,9 +706,8 @@ class E2eFeatureTest {
         E2e.capture(compose, "f16-agent-card")
     }
 
-    /** Antigravity CLI (agy): launches via ~/.roamtty/agy, installs its plugin hooks and reports initial idle state. */
-    @Test fun f16b_agyLaunch() = runBlocking<Unit> {
-        val host = E2e.save(E2e.host("引力", mode = SessionMode.TMUX))
+    private suspend fun launchAgy(name: String, captureSheet: Boolean = false, savePassword: Boolean = true): TerminalConnection {
+        val host = E2e.save(E2e.host(name, mode = SessionMode.TMUX, savePassword = savePassword))
         hostsTab()
         compose.onNodeWithTag("host-grid").performScrollToNode(hasTestTag("host-card-${host.id}"))
         click("host-card-${host.id}")
@@ -700,12 +717,23 @@ class E2eFeatureTest {
         click("agent-picker")
         click("agent-option-agy")
         E2e.waitGone(compose, hasTestTag("agent-option-claude"))
-        E2e.capture(compose, "f16b-agy-sheet")
+        if (captureSheet) E2e.capture(compose, "f16b-agy-sheet")
         click("launch-open")
+        if (!savePassword) {
+            E2e.waitTag(compose, "connection-secret")
+            compose.onNodeWithTag("connection-secret").performTextInput(E2e.password)
+            clickText("连接")
+        }
         compose.waitUntil(15_000) { newSessions(before).isNotEmpty() }
         val session = newSessions(before).single()
         assertEquals(Phase.CONNECTED, E2e.connected(session))
         E2e.waitOutput(compose, session, "E2E_FAKE_AGENT agy", 20_000)
+        return session
+    }
+
+    /** Antigravity CLI (agy): launches via ~/.roamtty/agy, installs its plugin hooks and reports initial idle state. */
+    @Test fun f16b_agyLaunch() = runBlocking<Unit> {
+        val session = launchAgy("引力", captureSheet = true)
         assertTrue(session.displayTitle, session.displayTitle.contains("Antigravity"))
         E2e.run(compose, "hello-agy")
         E2e.waitOutput(compose, session, "agent got: hello-agy")
@@ -716,6 +744,135 @@ class E2eFeatureTest {
         compose.onNode(hasTestTag("agent-icon-agy") and hasAnyAncestor(hasTestTag("home-session-${session.id}")),
             useUnmergedTree = true).assertExists()
         E2e.capture(compose, "f16b-agy-card")
+    }
+
+    @Test fun f16c_agyVoiceMovesAudioOverSshAndHangsUp() = runBlocking<Unit> {
+        val session = launchAgy("语音回归")
+        val settings = io.itermux.app.desktop.DesktopSettings(E2e.context)
+        val oldUrl = settings.pluginBaseUrl
+        try {
+            settings.pluginBaseUrl = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                .getString("e2eDesktopUrl").orEmpty()
+            val permission = android.Manifest.permission.RECORD_AUDIO
+            if (E2e.context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                E2e.instrumentation.uiAutomation.grantRuntimePermission(E2e.context.packageName, permission)
+            }
+            showDock()
+            click("terminal-voice")
+            E2e.waitOutput(compose, session, "E2E_VOICE_MEDIA_OK", 60_000)
+            assertTrue(service.voices[session.host.id]?.active == true)
+            click("restore-dock")
+            click("voice-popover-hangup")
+            E2e.waitOutput(compose, session, "E2E_VOICE_HANGUP_OK")
+            compose.waitUntil(8000) { service.voices[session.host.id]?.active != true }
+        } finally {
+            compose.runOnUiThread { service.stopVoice(session.host.id) }
+            settings.pluginBaseUrl = oldUrl
+        }
+    }
+
+    @Test fun f16d_codexVoiceReadsFreshWrappedStatusWithoutSubmittingDraft() = runBlocking<Unit> {
+        val host = E2e.save(E2e.host("Codex 语音目标", mode = SessionMode.TMUX))
+        val session = openTerminal(host)
+        val name = "/tmp/roamtty-status-" + java.util.UUID.randomUUID()
+        val asset = "codex-status-terminal.sh"
+        E2e.instrumentation.context.assets.open(asset).use { session.upload(name, it) {} }
+        E2e.run(compose, "bash $name")
+        E2e.waitOutput(compose, session, "E2E_CODEX_STATUS_READY")
+        val main = kotlinx.coroutines.Dispatchers.Main
+        suspend fun typeFromPeer(text: String) {
+            val peer = pageLogin(host, app.vault.credentialsFor(host, "", ""), app.pins, MutableStateFlow<PendingPrompt?>(null))
+            try {
+                peer.administer { remote ->
+                    remote.run("tmux send-keys -t '=" + session.remoteSessionName + ":' -l '$text'", 5000) {}
+                }
+            } finally { peer.disconnect() }
+            E2e.waitOutput(compose, session, "› $text")
+        }
+        suspend fun submitStatus(number: Int) {
+            kotlinx.coroutines.withContext(main) {
+                session.write("/status")
+                kotlinx.coroutines.withTimeout(6_000) {
+                    session.revision.first {
+                        val em = session.getEmulator()
+                        em.screen.getSelectedText(0, em.cursorRow, em.mColumns, em.cursorRow).trim() == "› /status"
+                    }
+                }
+                session.write("\r")
+            }
+            E2e.waitOutput(compose, session, "E2E_STATUS_SUBMITTED_$number")
+        }
+        val probe = async(main) { session.readCodexThread() }
+        typeFromPeer("peer draft")
+        assertNull(probe.await())
+        assertFalse(E2e.transcript(session).contains("E2E_STATUS_SUBMITTED"))
+        kotlinx.coroutines.withContext(main) { session.write("\u0015"); session.write("unfinished draft") }
+        E2e.waitOutput(compose, session, "› unfinished draft")
+        assertNull(kotlinx.coroutines.withContext(main) { session.readCodexThread() })
+        assertTrue(E2e.transcript(session).contains("› unfinished draft"))
+        kotlinx.coroutines.withContext(main) { session.write("\u0015") }
+        compose.waitUntil(5000) { !E2e.transcript(session).contains("› unfinished draft") }
+        submitStatus(1)
+        assertEquals("22222222-bbbb-4321-abcd-123456789012",
+            kotlinx.coroutines.withContext(main) { session.readCodexThread() })
+        assertNull(kotlinx.coroutines.withContext(main) { session.readCodexThread() })
+        submitStatus(2)
+        typeFromPeer("peer after status")
+        assertNull(kotlinx.coroutines.withContext(main) { session.readCodexThread() })
+    }
+
+    @Test fun f16e_editedHostCannotRedirectVoiceOrReusePendingPasswordAfterReconnect() = runBlocking<Unit> {
+        val session = launchAgy("已编辑的主机", savePassword = false)
+        val original = session.host
+        val saved = original.copy(address = "127.0.0.2", port = 1, username = "other-account",
+            encryptedPassword = app.vault.encrypt("other-account-secret".toByteArray(), original.id + ":password"))
+        E2e.save(saved)
+        backToHome()
+        sessionsTab()
+        click("home-session-" + session.id)
+        E2e.waitTag(compose, "terminal")
+
+        val settings = io.itermux.app.desktop.DesktopSettings(E2e.context)
+        val priorUrl = settings.pluginBaseUrl
+        try {
+            settings.pluginBaseUrl = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                .getString("e2eDesktopUrl").orEmpty()
+            val permission = android.Manifest.permission.RECORD_AUDIO
+            if (E2e.context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                E2e.instrumentation.uiAutomation.grantRuntimePermission(E2e.context.packageName, permission)
+            }
+            fun enterOriginalPassword() {
+                showDock()
+                click("terminal-voice")
+                E2e.waitTag(compose, "connection-secret")
+                compose.onNodeWithText(original.username + "@" + original.target().endpoint).assertExists()
+                compose.onNodeWithTag("connection-secret").performTextInput(E2e.password)
+            }
+            enterOriginalPassword()
+            clickText("连接")
+            E2e.waitOutput(compose, session, "E2E_VOICE_MEDIA_OK", 60_000)
+            val call = requireNotNull(service.voices[original.id])
+            assertEquals(original.address, call.host.address)
+            click("restore-dock")
+            click("voice-popover-hangup")
+            E2e.waitOutput(compose, session, "E2E_VOICE_HANGUP_OK")
+            compose.waitUntil(8000) { service.voices[original.id]?.active != true }
+
+            enterOriginalPassword()
+            val replacement = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                service.reconnect(session.id, io.itermux.ssh.Credentials(E2e.password.toByteArray()))
+            }
+            assertEquals(Phase.CONNECTED, E2e.connected(replacement))
+            compose.runOnUiThread {
+                assertFalse("The old call cannot send F6 into the replacement terminal", call.writeOwnerKey("\u001b[17~"))
+            }
+            clickText("连接")
+            compose.waitForIdle()
+            assertNull("The pending password belongs to the previous TTY", service.voices[original.id])
+        } finally {
+            compose.runOnUiThread { service.stopVoice(original.id) }
+            settings.pluginBaseUrl = priorUrl
+        }
     }
 
     // ---- app-wide ------------------------------------------------------------------------------------------
@@ -786,7 +943,15 @@ class E2eFeatureTest {
         assertEquals(Phase.CONNECTED, session.state.value.phase)
         E2e.prepareActivity(compose)
         compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
-        E2e.waitTag(compose, "terminal")
+        // Wait for the rotated terminal that will receive the keystrokes. A global Compose-idle
+        // barrier can stall across Activity recreation even when the native terminal is ready.
+        compose.waitUntil(8_000) {
+            val terminal = E2e.terminalView(compose)
+            compose.runOnUiThread {
+                terminal?.isShown == true &&
+                    terminal.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+            }
+        }
         E2e.run(compose, "echo PORT_$((8*9))")
         E2e.waitOutput(compose, session, "PORT_72")
     }
@@ -1087,7 +1252,7 @@ class E2eFeatureTest {
         // In landscape the continue sheet keeps the picked session on a card above the button.
         // 新建会话 lives on the sessions tab; back from the host page lands on the hosts tab.
         sessionsTab()
-        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        rotateAndWaitForLayout(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
         click("add-session")
         click("new-session-pick-continue")
         E2e.waitTag(compose, "continue-bar")
@@ -1095,10 +1260,11 @@ class E2eFeatureTest {
         compose.onNodeWithTag("continue-attach").assert(hasText("打开会话"))
         E2e.capture(compose, "f22-continue-landscape")
         // Turning back with the sheet up keeps it up.
-        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        rotateAndWaitForLayout(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
         E2e.waitTag(compose, "continue-attach")
-        // Portrait has no continue-close: that button belongs to the landscape bar.
-        Espresso.pressBackUnconditionally()
+        // The sheet owns its own window. After rotation, send Back to the focused window.
+        E2e.waitGone(compose, hasTestTag("continue-bar"))
+        E2e.shell("input keyevent KEYCODE_BACK")
         compose.waitUntil(5_000) { !E2e.exists(compose, hasTestTag("continue-sheet")) }
     }
 
@@ -1267,10 +1433,12 @@ class E2eFeatureTest {
         compose.onNodeWithTag("host-grid").performScrollToNode(hasTestTag("host-card-${host.id}"))
         click("host-card-${host.id}")
         E2e.waitTag(compose, "host-port-28765", 20_000)
-        compose.onNodeWithTag("host-port-28765", useUnmergedTree = true).performScrollTo()
+        val demoPort = compose.onNodeWithTag("host-port-28765", useUnmergedTree = true)
+        demoPort.performScrollTo()
         assertTrue(compose.text("host-port-28765"), "webdemo" in compose.text("host-port-28765"))
         E2e.capture(compose, "f28-host-ports")
-        click("host-port-28765")
+        // Live metrics above the port list can finish loading during the screenshot.
+        demoPort.performScrollTo().assertIsDisplayed().performClick()
         compose.waitUntil(20_000) { compose.text("port-preview-title") == "E2E Demo Page" }
         click("port-preview-back")
         E2e.waitGone(compose, hasTestTag("port-preview"))

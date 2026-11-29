@@ -16,7 +16,7 @@ object VoiceProtocol {
     const val MIC_SAMPLE_RATE = 16_000
     const val MIC_CHANNELS = 1
     /** Android AudioRecord capture chunk: 20 ms at 16 kHz mono s16le (ultra-low latency, zero double-burst). */
-    const val MIC_RECORD_CHUNK_BYTES = 640
+    fun micFrameBytes(sampleRate: Int): Int = (sampleRate / 50) * 2
     /** Wire chunk size for MIC_AUDIO: 20 ms at 16 kHz mono s16le (fits in a single UDP shard). */
     const val MIC_FRAME_CHUNK_BYTES = 640
     const val SPK_RATE_MIN = 8_000
@@ -262,8 +262,10 @@ object VoiceProtocol {
         }
         SPK_CLEAR -> {
             if (frame.payload.size < 4) null else {
-                val id = ByteBuffer.wrap(frame.payload).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
-                VoiceServerMessage.SpkClear(id)
+                val bytes = ByteBuffer.wrap(frame.payload).order(ByteOrder.LITTLE_ENDIAN)
+                val id = bytes.int.toLong() and 0xFFFFFFFFL
+                val turn = if (bytes.remaining() >= 4) bytes.int.toLong() and 0xFFFFFFFFL else null
+                VoiceServerMessage.SpkClear(id, turn)
             }
         }
         SPK_STOP -> {
@@ -350,7 +352,7 @@ sealed interface VoiceServerMessage {
     data class MicStop(val streamId: Long) : VoiceServerMessage
     data class SpkStart(val streamId: Long, val sampleRate: Int, val channels: Int) : VoiceServerMessage
     class SpkAudio(val streamId: Long, val data: ByteArray, val offset: Int, val length: Int) : VoiceServerMessage
-    data class SpkClear(val streamId: Long) : VoiceServerMessage
+    data class SpkClear(val streamId: Long, val turn: Long? = null) : VoiceServerMessage
     data class SpkStop(val streamId: Long) : VoiceServerMessage
     data class SpkOpus(val packet: VoiceOpusPacket) : VoiceServerMessage
     data class VoiceStatsMsg(val stats: VoiceStats) : VoiceServerMessage

@@ -110,7 +110,7 @@ class TerminalUiTest {
         }
     }
     private fun capture(name: String) {
-        compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
+        requireNotNull(instrumentation.uiAutomation.takeScreenshot()).let { bitmap ->
             java.io.File(instrumentation.targetContext.getExternalFilesDir(null), "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
@@ -231,7 +231,7 @@ class TerminalUiTest {
             assertEquals(0, withContext(Dispatchers.Main) { view.topRow })
             capture("input-controls-landscape-terminal")
         } catch (failure: Throwable) {
-            java.io.File(context.getExternalFilesDir(null), "input-controls-failure.txt").writeText(compose.onRoot().printToString())
+            java.io.File(context.getExternalFilesDir(null), "input-controls-failure.txt").writeText(compose.onAllNodes(isRoot()).printToString())
             capture("input-controls-failure")
             throw failure
         } finally {
@@ -531,7 +531,7 @@ class TerminalUiTest {
             val rootBounds = compose.onRoot().fetchSemanticsNode().boundsInRoot
             assertTrue("Terminal should occupy at least 80% of the connected screen", terminalBounds.height / rootBounds.height > 0.8f)
         } catch (failure: Throwable) {
-            java.io.File(context.getExternalFilesDir(null), "terminal-ui-failure.txt").writeText(compose.onRoot().printToString())
+            java.io.File(context.getExternalFilesDir(null), "terminal-ui-failure.txt").writeText(compose.onAllNodes(isRoot()).printToString())
             instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
                 java.io.File(context.getExternalFilesDir(null), "terminal-ui-failure.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             }
@@ -549,9 +549,9 @@ class TerminalUiTest {
         compose.onNodeWithTag("home-tab-hosts").performClick()
         capture("hosts-compact")
         compose.onNodeWithTag("add-host").performClick()
-        compose.onNodeWithText("名称").performTextInput(label)
-        compose.onNodeWithText("地址 / IP").performTextInput("dev.example.com")
-        compose.onNodeWithText("用户名").performTextInput("developer")
+        compose.onNodeWithTag("host-name").performTextInput(label)
+        compose.onNodeWithTag("host-address").performTextInput("dev.example.com")
+        compose.onNodeWithTag("host-username").performTextInput("developer")
         compose.onNodeWithText("保存", useUnmergedTree = true).performClick()
         compose.waitUntil(8000) { compose.onAllNodesWithText("添加主机").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("search-toggle").performClick()

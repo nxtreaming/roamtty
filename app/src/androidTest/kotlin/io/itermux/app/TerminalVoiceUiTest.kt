@@ -36,19 +36,19 @@ class TerminalVoiceUiTest {
         }
         compose.onNodeWithTag("terminal-voice").assertIsDisplayed().performClick()
         assertEquals(1, clicks)
-        compose.onNodeWithTag("terminal-voice-badge-active").assertDoesNotExist()
+        compose.onNodeWithTag("terminal-voice-badge-active", useUnmergedTree = true).assertDoesNotExist()
 
         voiceUi = voiceUi.copy(phase = VoiceCallPhase.Listening)
         compose.waitForIdle()
-        compose.onNodeWithTag("terminal-voice-badge-active").assertIsDisplayed()
+        compose.onNodeWithTag("terminal-voice-badge-active", useUnmergedTree = true).assertIsDisplayed()
 
         voiceUi = voiceUi.copy(phase = VoiceCallPhase.Muted)
         compose.waitForIdle()
-        compose.onNodeWithTag("terminal-voice-badge-muted").assertIsDisplayed()
+        compose.onNodeWithTag("terminal-voice-badge-muted", useUnmergedTree = true).assertIsDisplayed()
 
         voiceUi = voiceUi.copy(phase = VoiceCallPhase.Listening, networkPoor = true)
         compose.waitForIdle()
-        compose.onNodeWithTag("terminal-voice-badge-unstable").assertIsDisplayed()
+        compose.onNodeWithTag("terminal-voice-badge-unstable", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test fun petVoiceStatesTransitionAndKeepTapAndLongPressSeparate() {

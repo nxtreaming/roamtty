@@ -52,6 +52,7 @@ class HostDetailLandscapeTest {
             compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
         }
         try {
+            awaitTag("home-tab-hosts")
             compose.onNodeWithTag("home-tab-hosts").performClick()
             awaitTag("host-card-$id", 8000)
             compose.onNodeWithTag("host-card-$id").performClick()

@@ -87,8 +87,12 @@ class SessionLifetimeTest {
             }
             // End the last transport while no UI is bound: this used to erase the whole list.
             withContext(Dispatchers.Main) { session.disconnect() }
+            val component = ComponentName(context, SessionService::class.java).flattenToShortString()
             withTimeout(8000) {
-                while (shell("dumpsys activity services ${BuildConfig.APPLICATION_ID}").contains("ServiceRecord{")) delay(100)
+                // Android can also list the system keyguard bound on behalf of this package.
+                while (shell("dumpsys activity services ${context.packageName}").lineSequence().any {
+                        it.contains("ServiceRecord{") && it.contains(component)
+                    }) delay(100)
             }
             assertFalse("No CPU lock after disconnect", holdsCpuLock())
             if (forceDoze) shell("dumpsys deviceidle unforce")

@@ -66,12 +66,133 @@ class AgentStatusTest {
         assertTrue(launcher.startsWith("#!/bin/sh"))
         // Hooks live in hooks.json so `codex "$@"` runs with zero -c overrides and stays attached to app-server daemon.
         assertFalse("-c 'hooks." in launcher)
-        assertTrue("hooks_file=\"\$real_home/hooks.json\"" in launcher)
+        assertTrue("sh ~/.roamtty/agent-hook.sh codex install " in launcher)
         listOf("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "Interrupt",
-            "SessionEnd").forEach { assertTrue(it, "\"$it\"" in launcher) }
-        assertTrue("trust stop ${AgentHooks.codexHookHash("stop", "sh ~/.roamtty/agent-hook.sh codex stop")}" in launcher)
+            "SessionEnd").forEach { assertTrue(it, "'$it " in launcher) }
+        assertTrue("Stop stop stop ${AgentHooks.codexHookHash("stop", "sh ~/.roamtty/agent-hook.sh codex stop")}" in launcher)
         assertTrue("export ROAMTTY_AGENT=codex\n" in launcher)
-        assertTrue("codex \"\$@\"\nstatus=\$?\nsh ~/.roamtty/agent-hook.sh codex end </dev/null\nexit \$status\n" in launcher)
+        assertTrue("sh ~/.roamtty/agent-hook.sh codex launch \"\$@\"\nstatus=\$?\nsh ~/.roamtty/agent-hook.sh codex end </dev/null\nexit \$status\n" in launcher)
+    }
+
+    @Test fun codexKeepsCustomTitleOrderAndHonorsDisabledTitles() {
+        val dir = Files.createTempDirectory("codex-title").toFile()
+        try {
+            val config = File(dir, "config.toml")
+            val script = File(dir, "agent-hook.sh").apply { writeText(AgentHooks.script) }
+            fun options(title: String): Pair<Int, String> {
+                config.writeText("[tui]\nterminal_title = $title\n")
+                val process = ProcessBuilder("sh", script.path, "codex", "title-options").apply {
+                    environment()["CODEX_HOME"] = dir.path
+                    directory(dir)
+                }.start()
+                return process.waitFor() to process.inputStream.bufferedReader().readText().trim()
+            }
+            val custom = """["thread-id", "project-name", "git-branch"]"""
+            assertEquals(0 to """tui.terminal_title=["thread-id", "project-name", "git-branch", "thread-title"]""", options(custom))
+            assertEquals(custom, config.readLines()[1].substringAfter("= "))
+            assertEquals(0 to """tui.status_line=["thread-id", "codex-version", "model-with-reasoning", "current-dir", "thread-name"]""", options("[]"))
+            assertEquals(1 to "", options("[]\nstatus_line = []"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun aNamedPaneCanResumeOnlyAUniqueMatchingThread() {
+        val dir = Files.createTempDirectory("codex-title-watch").toFile()
+        try {
+            val script = File(dir, "agent-hook.sh").apply { writeText(AgentHooks.script) }
+            val check = """
+                import os, pathlib, sqlite3, subprocess, sys, time
+                root = pathlib.Path(sys.argv[1])
+                def tmux(*args):
+                    return subprocess.check_output(["tmux", *args], text=True).strip()
+                pane = tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 40")
+                owner = str(os.getpid())
+                watcher = None
+                try:
+                    prefix = "11111111-1111-4111-8111-11111"
+                    named = prefix + "1234567"
+                    with sqlite3.connect(root / "state_5.sqlite") as db:
+                        db.execute("create table threads(id text primary key, rollout_path text)")
+                        db.execute("insert into threads values(?,?)", (named, "/tmp/my-rollout"))
+                    tmux("select-pane", "-t", pane, "-T", "my project | named thread | " + prefix + "...")
+                    tmux("set-option", "-p", "-t", pane, "@roamtty_codex_tracker", owner)
+                    tmux("set-option", "-p", "-t", pane, "@roamtty_codex_surface", "tui.terminal_title")
+                    tmux("set-option", "-p", "-t", pane, "@roamtty_codex_home", str(root))
+                    watcher = subprocess.Popen(["sh", sys.argv[2], "codex", "title-watch", owner, "tui.terminal_title"],
+                                               env={**os.environ, "TMUX_PANE": pane}, stdin=subprocess.DEVNULL)
+                    def await_thread(expected):
+                        fmt = "#{@roamtty_codex_thread}|#{@roamtty_session}|#{@roamtty_transcript}"
+                        for attempt in range(40):
+                            current = tmux("display-message", "-p", "-t", pane, fmt)
+                            if current == expected:
+                                return
+                            time.sleep(0.1)
+                        raise AssertionError((expected, current))
+                    await_thread(named + "|" + named + "|/tmp/my-rollout")
+                    # An authentic-looking title and matching cached IDs on a pane running sleep are insufficient.
+                    probe = subprocess.run(["sh", sys.argv[2], "codex", "current", pane], capture_output=True)
+                    assert probe.returncode != 0 and not probe.stdout
+                    with sqlite3.connect(root / "state_5.sqlite") as db:
+                        db.execute("insert into threads values(?,?)", (prefix + "7654321", "/tmp/other-rollout"))
+                    await_thread("||")
+                finally:
+                    if watcher:
+                        watcher.terminate()
+                        watcher.wait()
+                    tmux("kill-server")
+            """.trimIndent()
+            val probe = ProcessBuilder("python3", "-c", check, dir.path, script.path).apply {
+                redirectErrorStream(true)
+                environment()["TMUX_TMPDIR"] = dir.path
+                environment()["CODEX_HOME"] = dir.path
+                environment().remove("TMUX")
+            }.start()
+            assertEquals(probe.inputStream.bufferedReader().readText(), 0, probe.waitFor())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun parallelCodexInstallPreservesUserFilesIncludingInvalidConfigurations() {
+        val dir = Files.createTempDirectory("codex-hook-install").toFile()
+        try {
+            val script = File(dir, "agent-hook.sh").apply { writeText(AgentHooks.script) }
+            val json = File(dir, "hooks.json")
+            val config = File(dir, "config.toml")
+            val userToml = "model = \"custom\"\n# My hook settings\n"
+            json.writeText("""{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-stop"}]}]}}""")
+            config.writeText(userToml)
+            val hash = AgentHooks.codexHookHash("stop", "sh ~/.roamtty/agent-hook.sh codex stop")
+            val install = ProcessBuilder("sh", script.path, "codex", "install", "Stop stop stop $hash").apply {
+                environment()["CODEX_HOME"] = dir.path
+                redirectErrorStream(true)
+            }
+            val processes = List(8) { install.start() }
+            processes.forEach { assertEquals(it.inputStream.bufferedReader().readText(), 0, it.waitFor()) }
+            val mergedToml = config.readText()
+            val mergedJson = json.readText()
+            assertTrue(mergedToml.startsWith(userToml))
+            assertEquals(1, mergedToml.lineSequence().count { it.startsWith("[hooks.state.") })
+            assertTrue(":stop:1:0" in mergedToml)
+            assertEquals(1, mergedJson.lineSequence().count { "my-stop" in it })
+            assertEquals(1, mergedJson.lineSequence().count { "codex stop" in it })
+            for ((file, malformed) in listOf(json to "{", json to """{"hooks":{"Stop":["unexpected"]}}""",
+                config to "model = [", config to "hooks.state = 2")) {
+                json.writeText(mergedJson)
+                config.writeText(mergedToml)
+                file.writeText(malformed)
+                val oldJson = json.readText()
+                val oldToml = config.readText()
+                val failed = install.start()
+                val diagnostic = failed.inputStream.bufferedReader().readText()
+                assertTrue(diagnostic, failed.waitFor() != 0 && "could not install Codex hooks" in diagnostic)
+                assertEquals(oldJson, json.readText())
+                assertEquals(oldToml, config.readText())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun codexLauncherMergesHooksJsonAndDaemonHooksMatchOwningPane() {
@@ -112,12 +233,10 @@ case "${'$'}1" in
     fmt="${'$'}4"
     agent=$(cat "${optsDir.path}/%7_@roamtty_agent" 2>/dev/null)
     sess=$(cat "${optsDir.path}/%7_@roamtty_session" 2>/dev/null)
-    ccwd=$(cat "${optsDir.path}/%7_@roamtty_codex_cwd" 2>/dev/null)
-    cstart=$(cat "${optsDir.path}/%7_@roamtty_codex_start" 2>/dev/null)
+    proof=$(cat "${optsDir.path}/%7_@roamtty_codex_thread" 2>/dev/null)
     case "${'$'}fmt" in
-      *'@roamtty_codex_start'*) printf '%s\t%s\t%s\t%s\t%s\t%s\n' "%7" "${'$'}sess" "${'$'}agent" "${'$'}ccwd" "${workDir.path}" "${'$'}cstart" ;;
-      *'@roamtty_codex_cwd'*) printf '%s\t%s\t%s\t%s\n' "%7" "${'$'}agent" "${'$'}ccwd" "${workDir.path}" ;;
-      *) printf '%s\t%s\t%s\n' "%7" "${'$'}sess" "${'$'}agent" ;;
+      *'@roamtty_codex_cwd'*) printf '%s\t%s\t%s\t%s\t%s\n' "%7" "${workDir.path}" "${workDir.path}" "${'$'}proof" "${'$'}agent" ;;
+      *) printf '%s\t%s\t%s\n' "%7" "${'$'}sess" "${'$'}proof" ;;
     esac ;;
 esac
 """
@@ -142,10 +261,9 @@ esac
             assertTrue("[hooks.state.\"$realHooks:stop:1:0\"]" in configToml)
             assertTrue("[hooks.state.\"$realHooks:session_start:0:0\"]" in configToml)
 
-            // Simulate live Codex pane: launcher recorded start + cwd before codex started.
+            // A live Codex launcher has recorded its pane and cwd.
             File(optsDir, "%7_@roamtty_agent").writeText("idle|1000|codex||")
             File(optsDir, "%7_@roamtty_codex_cwd").writeText(workDir.path)
-            File(optsDir, "%7_@roamtty_codex_start").writeText("1000")
 
             fun daemonHook(event: String, json: String, stalePane: String? = null) {
                 val p = ProcessBuilder("sh", script.path, "codex", event).apply {
@@ -160,27 +278,35 @@ esac
 
             // Unrelated external Codex session in another directory must NOT hijack %7.
             daemonHook("prompt", """{"session_id":"ext-1","cwd":"/other/dir","prompt":"ignore me"}""")
-            assertFalse(File(optsDir, "%7_@roamtty_session").exists())
+            assertTrue(File(optsDir, "%7_@roamtty_session").let { !it.exists() || it.readText().isEmpty() })
 
-            // Daemon SessionStart with a stale/dead inherited TMUX_PANE (%0) still falls back to daemon matching.
-            daemonHook("start", """{"session_id":"01a2-thread-1","cwd":"${workDir.path}"}""", stalePane = "%0")
-            assertEquals("01a2-thread-1", File(optsDir, "%7_@roamtty_session").readText())
+            // The daemon has no pane identity even if exactly one managed pane shares its cwd.
+            daemonHook("start", """{"session_id":"external","source":"startup","cwd":"${workDir.path}"}""", stalePane = "%0")
+            assertTrue(File(optsDir, "%7_@roamtty_session").let { !it.exists() || it.readText().isEmpty() })
+            val thread = "00000000-0000-4000-8000-000000000001"
+            val bind = ProcessBuilder("sh", script.path, "codex", "bind", "%7", thread).apply {
+                environment()["PATH"] = "${dir.path}:${System.getenv("PATH")}"
+            }.start()
+            bind.outputStream.close()
+            assertEquals(0, bind.waitFor())
+            assertEquals(thread, File(optsDir, "%7_@roamtty_codex_thread").readText())
+            assertEquals(thread, File(optsDir, "%7_@roamtty_session").readText())
 
             // Subsequent daemon UserPromptSubmit matches directly by @roamtty_session.
-            daemonHook("prompt", """{"session_id":"01a2-thread-1","cwd":"${workDir.path}","prompt":"refactor auth"}""", stalePane = "%0")
+            daemonHook("prompt", """{"session_id":"$thread","cwd":"${workDir.path}","prompt":"refactor auth"}""", stalePane = "%0")
             assertEquals("refactor auth", File(optsDir, "%7_@roamtty_task").readText())
             assertTrue(File(optsDir, "%7_@roamtty_agent").readText().startsWith("working|"))
 
             // Voice turn <realtime_delegation> extracts the spoken <input> as @roamtty_task, and stop stores reply.
             daemonHook(
                 "prompt",
-                """{"session_id":"01a2-thread-1","cwd":"${workDir.path}","prompt":"<realtime_delegation>\n  <input>check wifi channel</input>\n  <transcript_delta>user: hi</transcript_delta>\n</realtime_delegation>"}""",
+                """{"session_id":"$thread","cwd":"${workDir.path}","prompt":"<realtime_delegation>\n  <input>check wifi channel</input>\n  <transcript_delta>user: hi</transcript_delta>\n</realtime_delegation>"}""",
                 stalePane = "%0",
             )
             assertEquals("check wifi channel", File(optsDir, "%7_@roamtty_task").readText())
             daemonHook(
                 "stop",
-                """{"session_id":"01a2-thread-1","cwd":"${workDir.path}","last_assistant_message":"Channel 149 looks solid."}""",
+                """{"session_id":"$thread","cwd":"${workDir.path}","last_assistant_message":"Channel 149 looks solid."}""",
                 stalePane = "%0",
             )
             assertEquals("Channel 149 looks solid.", File(optsDir, "%7_@roamtty_reply").readText())
@@ -190,17 +316,18 @@ esac
             // Voice hangup transcript_tail_flush prompt + empty stop must NOT clear the real task/reply/worked.
             daemonHook(
                 "prompt",
-                """{"session_id":"01a2-thread-1","cwd":"${workDir.path}","prompt":"<realtime_delegation>\n  <source>transcript_tail_flush</source>\n  <input>The user just ended their realtime session.</input>\n</realtime_delegation>"}""",
+                """{"session_id":"$thread","cwd":"${workDir.path}","prompt":"<realtime_delegation>\n  <source>transcript_tail_flush</source>\n  <input>The user just ended their realtime session.</input>\n</realtime_delegation>"}""",
                 stalePane = "%0",
             )
-            daemonHook("stop", """{"session_id":"01a2-thread-1","cwd":"${workDir.path}"}""", stalePane = "%0")
+            daemonHook("stop", """{"session_id":"$thread","cwd":"${workDir.path}"}""", stalePane = "%0")
             assertEquals("check wifi channel", File(optsDir, "%7_@roamtty_task").readText())
             assertEquals("Channel 149 looks solid.", File(optsDir, "%7_@roamtty_reply").readText())
             assertEquals(workedBeforeFlush, File(optsDir, "%7_@roamtty_worked").readText())
 
             // Daemon SessionEnd must NOT clear the active pane (launcher's in-pane end hook does).
-            daemonHook("end", """{"session_id":"01a2-thread-1","cwd":"${workDir.path}"}""", stalePane = "%0")
+            daemonHook("end", """{"session_id":"$thread","cwd":"${workDir.path}"}""", stalePane = "%0")
             assertTrue(File(optsDir, "%7_@roamtty_agent").exists())
+            assertTrue(File(optsDir, "%7_@roamtty_codex_thread").readText().isEmpty())
         } finally {
             dir.deleteRecursively()
         }

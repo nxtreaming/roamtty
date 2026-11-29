@@ -112,16 +112,54 @@ host_metric cold_start_p50_ms "${sorted[$(( ${#sorted[@]} / 2 ))]}" ms
 host_metric cold_start_max_ms "${sorted[-1]}" ms
 
 echo "== Instrumentation (UI features + performance)"
-CLASS="io.itermux.app.e2e.E2eFeatureTest,io.itermux.app.e2e.E2eNotificationTest,io.itermux.app.e2e.E2eDesktopTest,io.itermux.app.e2e.E2ePerfTest,io.itermux.app.e2e.E2eFramesTest,io.itermux.app.e2e.E2eMemoryTest,io.itermux.app.e2e.E2eLeakSweepTest,io.itermux.app.desktop.DesktopMemoryTest"
+# Feature and leak journeys deliberately share an app process. Baseline performance
+# measurements use their own process, as they do when E2ePerfTest runs by itself.
+e2e=io.itermux.app.e2e
+groups=(
+  "$e2e.E2eFeatureTest,$e2e.E2eNotificationTest,$e2e.E2eDesktopTest,$e2e.E2eFramesTest,$e2e.E2eMemoryTest,$e2e.E2eLeakSweepTest,io.itermux.app.desktop.DesktopMemoryTest"
+  "$e2e.E2ePerfTest"
+)
 if [ -n "$ONLY" ]; then
-  CLASS="$(echo "$ONLY" | sed -E 's/(^|,)(E2e)/\1io.itermux.app.e2e.\2/g')"
+  groups=("$(echo "$ONLY" | sed -E 's/(^|,)(E2e)/\1io.itermux.app.e2e.\2/g')")
 fi
 adb logcat -c || true
-set +e
-adb shell am instrument -w -r -e e2ePassword "$(cat .private/e2e-password)" -e e2ePort $PORT \
-  -e e2eHostKeyType "$KEY_TYPE" -e e2eHostKey "$KEY_BLOB" -e e2eDesktopUrl "http://127.0.0.1:${ROAMTTY_E2E_DESKTOP_PORT:-8797}/" \
-  -e class "$CLASS" ${E2E_EXTRA_ARGS:-} $RUNNER > "$OUT/instrument.txt" 2>&1
-set -e
+: > "$OUT/instrument.txt"
+for group in "${groups[@]}"; do
+  adb shell am force-stop "$PKG"
+  # am instrument may exit zero after running an empty or incomplete group. A user-filtered
+  # optional test may legitimately skip, e.g. a Wayland test on a host without sway.
+  if ! adb shell am instrument -w -r -e e2ePassword "$(cat .private/e2e-password)" -e e2ePort "$PORT" \
+    -e e2eHostKeyType "$KEY_TYPE" -e e2eHostKey "$KEY_BLOB" -e e2eDesktopUrl "http://127.0.0.1:${ROAMTTY_E2E_DESKTOP_PORT:-8797}/" \
+    -e class "$group" ${E2E_EXTRA_ARGS:-} "$RUNNER" 2>&1 | tee -a "$OUT/instrument.txt" | awk -v group="$group" -v filtered="${ONLY:+1}" '
+      BEGIN {
+        if (!filtered) {
+          n = split(group, names, ",")
+          for (i = 1; i <= n; i++) missing[names[i]] = 1
+        }
+      }
+      /^INSTRUMENTATION_STATUS: numtests=/ { planned = substr($0, index($0, "=") + 1) + 0 }
+      /^INSTRUMENTATION_STATUS: class=/ { cls = substr($0, index($0, "=") + 1); sub(/\r$/, "", cls) }
+      /^INSTRUMENTATION_STATUS_CODE:/ {
+        code = $2; sub(/\r$/, "", code)
+        if (code ~ /^(0|-[1-4])$/) {
+          completed++
+          if (cls == "") invalid = 1
+          if (code + 0 >= -2) delete missing[cls]
+        } else if (code != "1") invalid = 1
+        cls = ""
+      }
+      /^INSTRUMENTATION_CODE: -1\r?$/ { finished = 1 }
+      END {
+        for (cls in missing) {
+          print "No executed tests in " cls > "/dev/stderr"
+          invalid = 1
+        }
+        exit !(planned > 0 && completed == planned && finished && !invalid)
+      }
+    '; then
+    echo "INSTRUMENTATION_RESULT: shortMsg=Instrumentation did not complete $group" >> "$OUT/instrument.txt"
+  fi
+done
 adb logcat -d -s E2E:I E2E_METRIC:I AndroidRuntime:E > "$OUT/logcat.txt" 2>&1 || true
 adb pull /sdcard/Android/data/$PKG/files/e2e "$OUT/screens" >/dev/null 2>&1 || true
 if [ -f "$OUT/screens/metrics.jsonl" ]; then cat "$OUT/screens/metrics.jsonl" >> "$OUT/metrics.jsonl"; rm "$OUT/screens/metrics.jsonl"; fi

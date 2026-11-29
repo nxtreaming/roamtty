@@ -11,6 +11,7 @@ import io.itermux.app.desktop.DesktopPluginSetup
 import io.itermux.app.desktop.DesktopSettings
 import io.itermux.app.login.PendingPrompt
 import io.itermux.app.login.pageLogin
+import io.itermux.app.session.codexSessionUuid
 import io.itermux.app.tr
 import io.itermux.app.trf
 import io.itermux.desktop.*
@@ -89,18 +90,19 @@ internal class AppVoiceSessionTransport(private val app: ItermuxApp) : VoiceSess
         }
         val login = pageLogin(host, credentials, app.pins, pending)
         onHandle { login.disconnect() }
-        try {
+        return try {
             login.administer(block)
+            val state = login.state.value
+            VoiceSessionTransport.AdministerResult(phase = state.phase, message = state.message)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "voice login failed", e)
+            VoiceSessionTransport.AdministerResult(phase = login.state.value.phase, message = e.message.orEmpty())
         } finally {
             login.disconnect()
             onHandle {}
         }
-        val s = login.state.value
-        return VoiceSessionTransport.AdministerResult(phase = s.phase, message = s.message)
     }
 
     override suspend fun markDesktopPluginInstalled(host: Host) {
@@ -213,6 +215,11 @@ internal class VoiceConnection(
         val shutdownQueued = AtomicBoolean(false)
         val shutdownFlushed = AtomicBoolean(false)
         val eofReached = CompletableDeferred<Unit>()
+        @Volatile var mediaStarted = false
+        @Volatile var pendingSpeakerDrain: CompletableDeferred<Unit>? = null
+        // Remote stream IDs are unique within an attachment. Keep STOP tombstones across retransmits.
+        val stoppedMics = mutableSetOf<Long>()
+        val stoppedSpeakers = mutableSetOf<Long>()
         @Volatile var shutdownFrameRef: ByteArray? = null
         @Volatile var shutdownStartedAtMs: Long = 0L
 
@@ -284,7 +291,7 @@ internal class VoiceConnection(
     @Volatile private var resumeToken: String? = null
     @Volatile private var activeMicPort: Int? = null
     @Volatile private var fatalFailure: String? = null
-    private val cleanedEnv = AtomicBoolean(false)
+    private var injectedEnv = false
     private val fallbackShutdownSent = AtomicBoolean(false)
     private val ping = DesktopPing(::send)
     @Volatile private var goodSinceMs = 0L
@@ -307,20 +314,27 @@ internal class VoiceConnection(
     val micPort: Int? get() = activeMicPort
     /** True once the initial `F5`/`F6` start hotkey was actually sent to the owning `agy` session. */
     val startKeySent: Boolean get() = readyNotified
+    /** Main-thread writer bound to the original AGY terminal and its input generation. */
+    var writeOwnerKey: (String) -> Boolean = { false }
     /** Visible for unit tests: current SSH queued frame count on the active stream. */
     internal val currentSshQueued: Int get() = activeStream?.sshQueued?.get() ?: 0
 
     fun isBluetoothAvailable(): Boolean = engine.isBluetoothAvailable()
 
-    fun start(mode: VoiceMode, route: AudioRoute) {
+    private var codexTarget: Pair<String, String?>? = null
+    private var terminalThread: (suspend () -> String?)? = null
+
+    fun start(mode: VoiceMode, route: AudioRoute, readCodexThread: (suspend () -> String?)? = null) {
         if (job?.isActive == true) return
+        codexTarget = null
+        terminalThread = readCodexThread
         closingFlag.set(false)
         closing = false
         kicked = false
         everConnected = false
         readyNotified = false
         fatalFailure = null
-        cleanedEnv.set(false)
+        injectedEnv = false
         fallbackShutdownSent.set(false)
         synchronized(trackerLock) {
             remoteEndJob?.cancel()
@@ -410,6 +424,7 @@ internal class VoiceConnection(
         timerJob?.cancel()
         pending.value?.answer?.complete(null)
         val active = activeStream
+        active?.pendingSpeakerDrain?.complete(Unit)
         val s = active?.stream ?: stream
         val l = link
         val hadStream = s != null
@@ -422,42 +437,39 @@ internal class VoiceConnection(
             enqueueShutdownFrame(active, l)
         }
         val activeJob = job
-        // Step 2: Run flush + grace wait + close + engine.release() on a detached IO scope immune to SessionService.scope.cancel().
+        // A blocked SSH write can only be interrupted by closing the stream. Never let its
+        // lock or a slow audio HAL delay the deadline for closing the transport.
         shutdownScope.launch {
-            if (hadShutdownTarget) {
-                if (active != null) {
-                    // If SessionService.scope was cancelled (onDestroy), writer may already be cancelled: flush directly.
-                    if (!scope.isActive) {
-                        flushShutdownDirectIfNeeded(active)
-                    } else if (!active.shutdownFlushed.get()) {
-                        // Brief yield so writer can flush; fall back to direct write if writer stopped without flushing.
-                        delay(minOf(15L, shutdownGraceMs))
-                        if (!active.shutdownFlushed.get()) flushShutdownDirectIfNeeded(active)
-                    }
-                    val elapsed = System.currentTimeMillis() - active.shutdownStartedAtMs
-                    val remaining = (shutdownGraceMs - elapsed).coerceAtLeast(0L)
-                    if (remaining > 0L && !active.eofReached.isCompleted && !active.stream.closed) {
-                        withTimeoutOrNull(remaining) { active.eofReached.await() }
-                    }
-                } else {
-                    if (s != null) {
-                        val shutdownFrame = VoiceProtocol.config(mapOf("shutdown" to true))
-                        runCatching {
-                            s.output.write(shutdownFrame)
-                            s.output.flush()
-                        }
-                    }
-                    delay(shutdownGraceMs)
+            if (hadShutdownTarget && shutdownGraceMs > 0) {
+                withTimeoutOrNull(shutdownGraceMs) {
+                    if (active != null) active.eofReached.await() else delay(shutdownGraceMs)
                 }
             }
             runCatching { s?.close() }
             runCatching { l?.close() }
-            // If still logging in (no active stream), drop SSH immediately; otherwise let runStream exit and clear env first.
             if (!hadStream) runCatching { disconnectLogin?.invoke() }
+        }
+        shutdownScope.launch {
+            if (active != null) {
+                if (scope.isActive) delay(minOf(15L, shutdownGraceMs))
+                flushShutdownDirectIfNeeded(active)
+            } else if (s != null) {
+                runCatching {
+                    s.output.write(VoiceProtocol.config(mapOf("shutdown" to true)))
+                    s.output.flush()
+                }
+            }
+        }
+        shutdownScope.launch {
+            // Wait briefly for a healthy writer to deliver shutdown. Local capture/focus
+            // is released even when the remote does not read or acknowledge anything.
+            if (active != null && shutdownGraceMs > 0) {
+                withTimeoutOrNull(shutdownGraceMs) { active.eofReached.await() }
+            }
+            releaseAudio()
             if (activeJob?.isActive != true) {
                 clearSecrets()
-                engine.release()
-                onEnded(this@VoiceConnection)
+                notifyEnded()
             }
         }
         return true
@@ -468,11 +480,25 @@ internal class VoiceConnection(
         passphrase = ""
     }
 
+    private val ended = AtomicBoolean(false)
+    private fun notifyEnded() {
+        if (ended.compareAndSet(false, true)) onEnded(this)
+    }
+
+    private var audioReleased = false
+
+    @Synchronized private fun releaseAudio() {
+        if (!audioReleased) {
+            audioReleased = true
+            engine.release()
+        }
+    }
+
     fun release() {
         clearSecrets()
         cancelStreamTimers()
         timerJob?.cancel()
-        engine.release()
+        releaseAudio()
     }
 
     private fun cancelStreamTimers() {
@@ -509,17 +535,18 @@ internal class VoiceConnection(
     private fun scheduleRemoteEnd(reason: VoiceRemoteEndReason) {
         synchronized(trackerLock) {
             remoteEndJob?.cancel()
-            remoteEndJob = scope.launch {
+            val timer = scope.launch(start = CoroutineStart.LAZY) {
                 if (remoteEndGraceMs > 0L) delay(remoteEndGraceMs)
-                val shouldFinish = synchronized(trackerLock) {
-                    !closing && active && !mutableUi.value.resuming &&
-                        streamTracker.activeMicStreamId == null &&
-                        streamTracker.activeSpkStreamId == null
-                }
-                if (shouldFinish) {
-                    finishFromRemote(reason)
+                synchronized(handleLock) {
+                    val shouldFinish = synchronized(trackerLock) {
+                        remoteEndJob === coroutineContext[Job] && !closing && active && !mutableUi.value.resuming &&
+                            streamTracker.activeMicStreamId == null && streamTracker.activeSpkStreamId == null
+                    }
+                    if (shouldFinish) finishFromRemote(reason)
                 }
             }
+            remoteEndJob = timer
+            timer.start()
         }
     }
 
@@ -604,8 +631,8 @@ internal class VoiceConnection(
                             dispatch(VoiceEvent.Fail(outcome.message ?: tr("无法连接语音通道")))
                             break
                         }
-                        val since = recoveringSince ?: System.currentTimeMillis().also { recoveringSince = it }
-                        if (System.currentTimeMillis() - since > RECOVER_LIMIT_MS) {
+                        val since = recoveringSince ?: clockMs().also { recoveringSince = it }
+                        if (clockMs() - since >= RECOVER_LIMIT_MS) {
                             dispatch(VoiceEvent.Fail(tr("语音连接中断超时，已断开")))
                             break
                         }
@@ -614,7 +641,7 @@ internal class VoiceConnection(
                         delay(1000)
                     }
                     Outcome.Streamed -> {
-                        recoveringSince = null
+                        recoveringSince = clockMs()
                         if (!closing) {
                             beginRecovery()
                             dispatch(VoiceEvent.Resuming(true))
@@ -628,14 +655,14 @@ internal class VoiceConnection(
                 cancelStreamTimers()
                 timerJob?.cancel()
                 clearSecrets()
-                engine.release()
+                releaseAudio()
                 activeMicPort = null
                 if (closing && mutableUi.value.phase !is VoiceCallPhase.Failed) {
                     val fail = fatalFailure
                     if (fail != null) dispatch(VoiceEvent.Fail(fail))
                     else dispatch(VoiceEvent.Hangup)
                 }
-                onEnded(this@VoiceConnection)
+                notifyEnded()
             }
         }
     }
@@ -692,16 +719,15 @@ internal class VoiceConnection(
             installedThisAttempt = true
             transport.markDesktopPluginInstalled(host)
         }
-        val (codexThread, codexCwd) = if (backend == VoiceBackend.CODEX && remoteSessionId.isNullOrEmpty()) {
-            resolveCodexTarget(remote)
-        } else {
-            null to null
+        if (backend == VoiceBackend.CODEX && codexTarget == null) {
+            codexTarget = resolveCodexTarget(remote)
+                ?: return Outcome.Failed(tr("无法确认当前 Codex 对话，请在当前终端运行 /status 后重新拨号"))
         }
         if (closing) return Outcome.Closed
         var tries = 0
         while (!closing && tries++ < 3) {
             dispatch(VoiceEvent.StepChanged(VoiceStep.START))
-            val s = remote.openStream(voiceCommand(codexThread, codexCwd)) ?: return Outcome.Dropped()
+            val s = remote.openStream(voiceCommand(codexTarget?.first, codexTarget?.second)) ?: return Outcome.Dropped()
             stream = s
             dispatch(VoiceEvent.StepChanged(VoiceStep.HANDSHAKE))
             val first = readHandshake(s)
@@ -753,7 +779,7 @@ internal class VoiceConnection(
                     }
                     transport.markDesktopPluginInstalled(host)
                     val result = runStream(remote, s, start.hello, mode)
-                    if (backend == VoiceBackend.AGY && closing && cleanedEnv.compareAndSet(false, true) && isCurrentOwner()) {
+                    if (injectedEnv && closing && isCurrentOwner()) {
                         withContext(NonCancellable) {
                             withTimeoutOrNull(2_000) {
                                 runCatching { VoiceEnvironment.clear(remote, windowsHost, tmuxSessions()) }
@@ -767,24 +793,49 @@ internal class VoiceConnection(
         return if (closing) Outcome.Closed else Outcome.Failed(tr("语音插件启动失败"))
     }
 
-    private suspend fun resolveCodexTarget(remote: RemoteHost): Pair<String?, String?> {
-        val tmuxName = ownerTmuxSession?.takeIf { it.isNotBlank() } ?: return null to null
+    private suspend fun paneValue(remote: RemoteHost, format: String): String? {
+        val tmuxName = ownerTmuxSession?.takeIf { it.isNotBlank() } ?: return null
         val safe = Tmux.sanitizeSessionName(tmuxName)
-        var lineOut: String? = null
-        val script = "${Tmux.PATH_SETUP}\ntmux -u display-message -p -t '=$safe:' '#{@roamtty_session}|#{pane_current_path}' 2>/dev/null || true\n"
-        try {
-            remote.run(script, 4_000) { l -> if (lineOut == null && l.isNotEmpty()) lineOut = l }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return null to null
+        var value: String? = null
+        val args = "display-message -p -t '=$safe:' '$format'"
+        val line: (String) -> Unit = { if (it.isNotBlank()) value = it }
+        val result = if (windowsHost) {
+            remote.runCommand(PowerShell.command(Psmux.PATH_SETUP + "\npsmux $args\nexit \$LASTEXITCODE"), 4_000, line)
+        } else {
+            remote.run(Tmux.PATH_SETUP + "\ntmux -u $args 2>/dev/null\n", 4_000, line)
         }
-        val raw = lineOut ?: return null to null
-        val sep = raw.indexOf('|')
-        if (sep < 0) return raw.trim().ifEmpty { null } to null
-        val tid = raw.substring(0, sep).trim().ifEmpty { null }
-        val cwd = raw.substring(sep + 1).trim().ifEmpty { null }
-        return tid to cwd
+        return value.takeIf { result == 0 }
+    }
+
+    private suspend fun currentCodexThread(remote: RemoteHost, paneId: String): String? {
+        val lines = mutableListOf<String>()
+        val status = remote.run("sh \"\$HOME/.roamtty/agent-hook.sh\" codex current '$paneId' </dev/null\n", 4_000) {
+            lines += it.trim()
+        }
+        return lines.singleOrNull()?.takeIf { status == 0 && it.matches(codexSessionUuid) }
+    }
+
+    private suspend fun resolveCodexTarget(remote: RemoteHost): Pair<String, String?>? {
+        val paneId = paneValue(remote, "#{pane_id}")?.takeIf { it.matches(PANE_ID) }
+        if (ownerTmuxSession != null && paneId == null) return null
+        // The pane's retained fields can survive /resume. The hook observes the active TUI now;
+        // older hosts and plain SSH can use a status card explicitly requested on the owning terminal.
+        val current = paneId?.takeUnless { windowsHost }?.let { currentCodexThread(remote, it) }
+        val thread = current ?: withContext(mainDispatcher) {
+            if (closing) null else terminalThread?.invoke()
+        }?.takeIf { it.matches(codexSessionUuid) } ?: return null
+        if (closing) return null
+        if (paneId == null) return thread to null
+        val format = "#{pane_id}|#{@roamtty_session}|#{@roamtty_codex_thread}|#{pane_current_path}"
+        val pane = paneValue(remote, format)?.split('|', limit = 4) ?: return null
+        if (pane.size != 4 || pane[0] != paneId) return null
+        if (current == null && !windowsHost) {
+            val latest = currentCodexThread(remote, paneId)
+            if (latest != null && latest != thread) return null
+            if (pane[1] != thread || pane[2] != thread) remote.run("sh \"\$HOME/.roamtty/agent-hook.sh\" codex bind '$paneId' '$thread' </dev/null\n", 4_000) {}
+        }
+        val cwd = pane[3].takeIf { it.isNotBlank() }
+        return thread to cwd
     }
 
     private fun voiceCommand(codexThread: String? = null, codexCwd: String? = null): String {
@@ -828,12 +879,20 @@ internal class VoiceConnection(
                 sendSsh(VoiceProtocol.config(mapOf("voice_codec" to "opus")))
                 Log.i(TAG, "${host.name}: negotiated Opus+RED voice codec")
             }
-            startUdp(hello)
-            if (closing) return Outcome.Closed
 
+            val agyPaneFormat = "#{pane_id}|#{@roamtty_agy_mic}"
+            var agyPane: String? = null
             if (backend == VoiceBackend.AGY) {
+                agyPane = paneValue(remote, agyPaneFormat)
+                if (closing) return Outcome.Closed
+                val launchEndpoint = agyPane?.substringAfter('|', "")?.ifBlank { null }
+                if (launchEndpoint != VoiceEnvironment.endpoint(hello.micPort) &&
+                    (launchEndpoint != null || hello.micPort != VoiceProtocol.DEFAULT_MIC_PORT)) {
+                    return rejectAgyPort(hello.micPort)
+                }
                 // Inject ANTIGRAVITY_MIC into ~/.roamtty/agy (or Windows agy.ps1) and tmux/psmux sessions before sending F6.
                 VoiceEnvironment.inject(remote, windowsHost, hello.micPort, tmuxSessions())
+                injectedEnv = true
                 if (closing) return Outcome.Closed
             }
 
@@ -843,10 +902,15 @@ internal class VoiceConnection(
             engine.beginSession(mutableUi.value.audioRoute)
             if (closing) return Outcome.Closed
 
-            everConnected = true
-            val initialLink = if (link?.alive == true) "UDP" else "SSH"
-            dispatch(VoiceEvent.Ready(hello.micPort, initialLink))
+            if (backend == VoiceBackend.AGY) {
+                everConnected = true
+                dispatch(VoiceEvent.Ready(hello.micPort))
+            }
             if (!readyNotified) {
+                if (agyPane != null && paneValue(remote, agyPaneFormat) != agyPane) {
+                    if (closing) return Outcome.Closed
+                    return rejectAgyPort(hello.micPort)
+                }
                 val readyResult = withContext(mainDispatcher) {
                     if (closing) return@withContext VoiceReadyOutcome.SESSION_GONE
                     onReady(mode, hello.micPort).also {
@@ -856,8 +920,7 @@ internal class VoiceConnection(
                 when (readyResult) {
                     VoiceReadyOutcome.INJECTED -> scheduleNoStreamHint()
                     VoiceReadyOutcome.SESSION_GONE -> {
-                        closingFlag.set(true)
-                        closing = true
+                        hangupInternal(keepFailure = false)
                         return Outcome.Closed
                     }
                     VoiceReadyOutcome.AGY_EXITED -> {
@@ -867,14 +930,15 @@ internal class VoiceConnection(
                             tr("当前终端已退出 agy，已取消语音连接")
                         }
                         fatalFailure = msg
-                        closingFlag.set(true)
-                        closing = true
+                        hangupInternal(keepFailure = true)
                         return Outcome.Failed(msg)
                     }
                 }
             }
             if (closing) return Outcome.Closed
 
+            startUdp(hello, active)
+            val mediaDeadline = clockMs() + HANDSHAKE_MS
             coroutineScope {
                 writer = launch(Dispatchers.IO) {
                     try {
@@ -889,6 +953,10 @@ internal class VoiceConnection(
                 ticker = launch {
                     var ticks = 0
                     while (true) {
+                        if (backend == VoiceBackend.CODEX && !active.mediaStarted && clockMs() >= mediaDeadline) {
+                            s.close()
+                            break
+                        }
                         val l = link
                         val transportName = if (l != null && l.alive) "UDP" else "SSH"
                         if (mutableUi.value.link != transportName) dispatch(VoiceEvent.LinkChanged(transportName))
@@ -918,6 +986,13 @@ internal class VoiceConnection(
                 }
                 try {
                     withContext(Dispatchers.IO) { readFrames(active) }
+                    if (!closing && !kicked) {
+                        // Remote EOF may immediately follow a normal STOP. Finish local playback and
+                        // any scheduled remote hangup before deciding whether to reconnect.
+                        val drain = synchronized(handleLock) { active.pendingSpeakerDrain }
+                        drain?.await()
+                        synchronized(trackerLock) { remoteEndJob }?.join()
+                    }
                 } finally {
                     withContext(NonCancellable + Dispatchers.IO) {
                         if (closing) {
@@ -934,7 +1009,7 @@ internal class VoiceConnection(
                 if (closing) {
                     finishShutdownBeforeClose(active, writer)
                 }
-                activeStream = null
+                synchronized(handleLock) { activeStream = null }
                 active.closeInput()
                 writer?.cancel()
                 ticker?.cancel()
@@ -950,8 +1025,19 @@ internal class VoiceConnection(
             fatalFailure != null -> Outcome.Failed(fatalFailure!!)
             kicked -> Outcome.Kicked
             closing -> Outcome.Closed
-            else -> Outcome.Streamed
+            active.mediaStarted -> Outcome.Streamed
+            backend == VoiceBackend.CODEX -> Outcome.Dropped(tr("Codex 未建立音频连接，请检查主机网络后重新拨号"))
+            else -> Outcome.Dropped()
         }
+    }
+
+    private fun rejectAgyPort(port: Int): Outcome {
+        val message = if (port == VoiceProtocol.DEFAULT_MIC_PORT) {
+            tr("当前 agy 使用另一个语音端口，请结束其他通话并重新启动当前 agy 后再拨号")
+        } else tr("当前 agy 未使用备用语音端口，请释放主机端口 24713 后重新拨号")
+        fatalFailure = message
+        hangupInternal(keepFailure = true)
+        return Outcome.Failed(message)
     }
 
     private fun drainSshQueue(active: ActiveStream) {
@@ -1049,18 +1135,19 @@ internal class VoiceConnection(
                 Log.w(TAG, "bad voice frame", e)
                 null
             } ?: continue
-            handle(message)
+            handle(active, message)
             if (kicked) break
         }
         // Keep running over UDP alone if SSH exec closes while UDP remains alive.
         if (!closing && !kicked && link?.alive == true) {
             Log.i(TAG, "${host.name}: voice SSH channel closed, staying on UDP")
             active.closeInput()
-            while (!closing && !kicked && link?.alive == true) delay(200)
+            while (!closing && !kicked && link?.alive == true &&
+                (backend != VoiceBackend.CODEX || active.mediaStarted || !active.stream.closed)) delay(200)
         }
     }
 
-    private suspend fun startUdp(hello: VoiceHello) {
+    private suspend fun startUdp(hello: VoiceHello, active: ActiveStream) {
         val offer = hello.udp ?: return
         val override = transport.udpHostOverride
         val address = withContext(Dispatchers.IO) {
@@ -1070,7 +1157,7 @@ internal class VoiceConnection(
             host = address,
             port = offer.port,
             key = offer.key,
-            onFrame = { frame -> runCatching { VoiceProtocol.decode(frame) }.getOrNull()?.let(::handle) },
+            onFrame = { frame -> runCatching { VoiceProtocol.decode(frame) }.getOrNull()?.let { handle(active, it) } },
             onVideoLost = {},
             log = { Log.i(TAG, "${host.name}: voice $it") },
             onGiveUp = { frame -> sendSsh(frame) },
@@ -1087,11 +1174,22 @@ internal class VoiceConnection(
         Log.i(TAG, "${host.name}: voice UDP offered on ${address.hostAddress}:${offer.port}")
     }
 
-    private fun handle(message: VoiceServerMessage) {
+    private fun mediaStarted(active: ActiveStream) {
+        if (!active.mediaStarted) {
+            active.mediaStarted = true
+            everConnected = true
+            if (backend == VoiceBackend.CODEX) {
+                dispatch(VoiceEvent.Ready(0, if (link?.alive == true) "UDP" else "SSH"))
+            }
+        }
+    }
+
+    private fun handle(active: ActiveStream, message: VoiceServerMessage) {
         synchronized(handleLock) {
-            if (closing) return
+            if (closing || activeStream !== active) return
             when (message) {
                 is VoiceServerMessage.MicStart -> {
+                    if (message.streamId in active.stoppedMics || mutableUi.value.activeMicStreamId == message.streamId) return
                     Log.i(TAG, "${host.name}: MIC_START stream=${message.streamId} rate=${message.sampleRate} ch=${message.channels}")
                     synchronized(micOpusLock) {
                         micSender = if (voiceOpusEnabled && VoiceOpusMath.isOpusSampleRate(message.sampleRate)) {
@@ -1107,11 +1205,13 @@ internal class VoiceConnection(
                         engine.stopMic(message.streamId)
                         return
                     }
+                    mediaStarted(active)
                     dispatch(VoiceEvent.MicStarted(message.streamId))
                     val action = synchronized(trackerLock) { streamTracker.onMicStarted(message.streamId, clockMs()) }
                     handleTrackerAction(action)
                 }
                 is VoiceServerMessage.MicStop -> {
+                    active.stoppedMics.add(message.streamId)
                     Log.i(TAG, "${host.name}: MIC_STOP stream=${message.streamId}")
                     synchronized(micOpusLock) {
                         if (micSender?.streamId == message.streamId) micSender = null
@@ -1122,6 +1222,11 @@ internal class VoiceConnection(
                     handleTrackerAction(action)
                 }
                 is VoiceServerMessage.SpkStart -> {
+                    if (message.streamId in active.stoppedSpeakers) return
+                    if (mutableUi.value.activeSpkStreamId == message.streamId) {
+                        send(VoiceProtocol.spkAck(message.streamId, ok = true), fecRatio = 1f)
+                        return
+                    }
                     Log.i(TAG, "${host.name}: SPK_START stream=${message.streamId} rate=${message.sampleRate} ch=${message.channels}")
                     val err = engine.startSpeaker(message.streamId, message.sampleRate, message.channels)
                     if (closing) {
@@ -1129,6 +1234,8 @@ internal class VoiceConnection(
                         return
                     }
                     if (err == null) {
+                        active.pendingSpeakerDrain = null
+                        mediaStarted(active)
                         dispatch(VoiceEvent.SpkStarted(message.streamId))
                         val action = synchronized(trackerLock) { streamTracker.onSpkStarted(message.streamId, clockMs()) }
                         handleTrackerAction(action)
@@ -1145,16 +1252,28 @@ internal class VoiceConnection(
                 }
                 is VoiceServerMessage.SpkClear -> {
                     Log.i(TAG, "${host.name}: SPK_CLEAR stream=${message.streamId}")
-                    engine.clearSpeaker(message.streamId)
-                    dispatch(VoiceEvent.SpkCleared(message.streamId))
-                    synchronized(trackerLock) { streamTracker.onSpkCleared() }
+                    if (mutableUi.value.activeSpkStreamId == message.streamId && engine.clearSpeaker(message.streamId, message.turn)) {
+                        dispatch(VoiceEvent.SpkCleared(message.streamId))
+                        synchronized(trackerLock) { streamTracker.onSpkCleared() }
+                    }
                 }
                 is VoiceServerMessage.SpkStop -> {
                     Log.i(TAG, "${host.name}: SPK_STOP stream=${message.streamId}")
-                    engine.stopSpeaker(message.streamId)
-                    dispatch(VoiceEvent.SpkStopped(message.streamId))
-                    val action = synchronized(trackerLock) { streamTracker.onSpkStopped(message.streamId, clockMs()) }
-                    handleTrackerAction(action)
+                    if (!active.stoppedSpeakers.add(message.streamId) || mutableUi.value.activeSpkStreamId != message.streamId) return
+                    val drained = CompletableDeferred<Unit>()
+                    active.pendingSpeakerDrain = drained
+                    engine.finishSpeaker(message.streamId) {
+                        scope.launch {
+                            synchronized(handleLock) {
+                                if (!closing && activeStream === active) {
+                                    dispatch(VoiceEvent.SpkStopped(message.streamId))
+                                    val action = synchronized(trackerLock) { streamTracker.onSpkStopped(message.streamId, clockMs()) }
+                                    handleTrackerAction(action)
+                                }
+                                drained.complete(Unit)
+                            }
+                        }
+                    }
                 }
                 is VoiceServerMessage.SpkOpus -> {
                     val pkt = message.packet
@@ -1211,10 +1330,9 @@ internal class VoiceConnection(
     /** Encodes 20 ms capture reads into Opus+RED frames when negotiated (single UDP shard, DTX), else legacy PCM16. */
     private fun sendMicPcm(streamId: Long, pcm: ByteArray, offset: Int, length: Int) {
         if (closing || mutableUi.value.isMuted) return
-        if (voiceOpusEnabled) {
-            val frameBytes = synchronized(micOpusLock) {
-                micSender?.takeIf { it.streamId == streamId }?.frameBytes
-            } ?: VoiceProtocol.MIC_FRAME_CHUNK_BYTES
+        if (mutableUi.value.activeMicStreamId != streamId) return
+        val frameBytes = synchronized(micOpusLock) { micSender?.takeIf { it.streamId == streamId }?.frameBytes }
+        if (frameBytes != null) {
             val slices = VoiceAudioMath.sliceSampleAligned(offset, length, frameBytes)
             for ((start, len) in slices) {
                 val pkt = synchronized(micOpusLock) {
@@ -1286,6 +1404,7 @@ internal class VoiceConnection(
 
     companion object {
         private const val TAG = "RoamttyVoice"
+        private val PANE_ID = Regex("%[0-9]+")
         private const val HANDSHAKE_MS = 25_000L
         private const val RECOVER_LIMIT_MS = 290_000L // Within plugin's 300s default --idle-timeout
         private const val SHUTDOWN_GRACE_MS = 120L

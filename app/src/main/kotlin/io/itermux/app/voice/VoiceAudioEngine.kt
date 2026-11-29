@@ -54,14 +54,15 @@ internal interface VoiceAudioBackend {
     fun writeSpeaker(streamId: Long, pcm: ByteArray, offset: Int, length: Int)
     fun writeSpeakerOpus(streamId: Long, packet: VoiceOpusPacket) {}
     fun speakerStats(streamId: Long, nowMs: Long): VoiceStats? = null
-    fun clearSpeaker(streamId: Long)
+    fun clearSpeaker(streamId: Long, turn: Long? = null): Boolean
+    fun finishSpeaker(streamId: Long, onDrained: () -> Unit)
     fun stopSpeaker(streamId: Long? = null)
     fun release()
 }
 
 /**
  * Full-duplex Android voice audio engine for `agy /voice`:
- * - Capture: `AudioRecord` (`VOICE_COMMUNICATION`, 16 kHz mono s16le, 1280 B / 40 ms reads) with
+ * - Capture: `AudioRecord` (`VOICE_COMMUNICATION`, 16 kHz mono s16le, 20 ms reads) with
  *   hardware [AcousticEchoCanceler] + [NoiseSuppressor] when supported by the device.
  * - Playback: low-latency `AudioTrack` (`USAGE_VOICE_COMMUNICATION`) honoring dynamic `SPK_START`
  *   sample rates (e.g. 24 kHz for Gemini Live), with instantaneous `pause()/flush()/play()` on `SPK_CLEAR`.
@@ -69,7 +70,7 @@ internal interface VoiceAudioBackend {
  *   with live Bluetooth device / SCO disconnect monitoring and AudioFocus suspension/resume.
  */
 internal class VoiceAudioEngine(
-    private val context: Context,
+    context: Context,
     private val onMicChunk: (streamId: Long, pcm: ByteArray, offset: Int, length: Int) -> Unit,
     private val onMicLevel: (Float) -> Unit,
     private val onSpeakerLevel: (Float) -> Unit,
@@ -77,7 +78,8 @@ internal class VoiceAudioEngine(
     private val onBluetoothAvailableChanged: (Boolean) -> Unit = {},
     private val onRouteChanged: (AudioRoute) -> Unit = {},
 ) : VoiceAudioBackend {
-    private val audioManager = context.getSystemService(AudioManager::class.java)
+    private val applicationContext = context.applicationContext
+    private val audioManager = applicationContext.getSystemService(AudioManager::class.java)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionLock = Any()
     private val ownerToken = Any()
@@ -128,6 +130,8 @@ internal class VoiceAudioEngine(
     @Volatile private var spkTrack: AudioTrack? = null
     @Volatile private var spkThread: Thread? = null
     @Volatile private var smoothedSpk: Float = 0f
+    @Volatile private var speakerDrained: (() -> Unit)? = null
+    private var lastSpeakerClearTurn: Long? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
@@ -138,11 +142,10 @@ internal class VoiceAudioEngine(
                 focusSuspended = true
                 smoothedMic = 0f
                 onMicLevel(0f)
-                synchronized(spkTrackLock) {
-                    spkTrack?.let { runCatching { it.pause(); it.flush() } }
+                synchronized(spkJitterLock) {
+                    spkJitter?.clear()
+                    flushPlayback()
                 }
-                smoothedSpk = 0f
-                onSpeakerLevel(0f)
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 if (hungUp.get()) return@OnAudioFocusChangeListener
@@ -175,15 +178,9 @@ internal class VoiceAudioEngine(
         synchronized(sessionLock) {
             cancelPendingRouteActionsLocked()
         }
-        spkGeneration.incrementAndGet()
-        spkQueue.clear()
-        synchronized(spkTrackLock) {
-            spkTrack?.let { runCatching { it.pause(); it.flush() } }
-        }
+        flushPlayback()
         smoothedMic = 0f
-        smoothedSpk = 0f
         onMicLevel(0f)
-        onSpeakerLevel(0f)
     }
 
     /** Enters `MODE_IN_COMMUNICATION`, requests communication audio focus, monitors BT devices, and applies [route]. */
@@ -542,7 +539,7 @@ internal class VoiceAudioEngine(
             scoReceiver = receiver
             runCatching {
                 ContextCompat.registerReceiver(
-                    context,
+                    applicationContext,
                     receiver,
                     IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED),
                     ContextCompat.RECEIVER_EXPORTED,
@@ -609,7 +606,7 @@ internal class VoiceAudioEngine(
             }
         }
         commDeviceListener = listener
-        runCatching { audioManager.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener) }
+        runCatching { audioManager.addOnCommunicationDeviceChangedListener(applicationContext.mainExecutor, listener) }
             .onFailure { Log.w(TAG, "addOnCommunicationDeviceChangedListener failed", it) }
     }
 
@@ -622,7 +619,7 @@ internal class VoiceAudioEngine(
             unregisterCommunicationDeviceListenerApi31()
         }
         scoReceiver?.let { receiver ->
-            runCatching { context.unregisterReceiver(receiver) }
+            runCatching { applicationContext.unregisterReceiver(receiver) }
         }
         scoReceiver = null
         scoWasActive = false
@@ -635,11 +632,11 @@ internal class VoiceAudioEngine(
         runCatching { audioManager.removeOnCommunicationDeviceChangedListener(listener) }
     }
 
-    /** Starts capturing 16 kHz mono s16le PCM (`1280 B` / 40 ms reads) for [streamId]. */
+    /** Captures 20 ms of mono s16le PCM per callback at the requested sample rate. */
     @SuppressLint("MissingPermission")
     override fun startMic(streamId: Long, sampleRate: Int, channels: Int): Boolean {
         if (hungUp.get()) return false
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Log.w(TAG, "startMic denied: missing RECORD_AUDIO")
             return false
         }
@@ -686,7 +683,7 @@ internal class VoiceAudioEngine(
             if (micStreamId == streamId) onMicError("invalid minBufferSize=$minBuf")
             return
         }
-        val chunkBytes = VoiceProtocol.MIC_RECORD_CHUNK_BYTES // 1280 B = 40 ms @ 16 kHz mono s16le
+        val chunkBytes = VoiceProtocol.micFrameBytes(sampleRate)
         val bufferSize = maxOf(minBuf * 2, chunkBytes * 4)
         val record = try {
             AudioRecord.Builder()
@@ -862,7 +859,10 @@ internal class VoiceAudioEngine(
                 }
                 val gen = spkGeneration.incrementAndGet()
                 spkQueue.clear()
-                synchronized(spkJitterLock) { spkJitter = null }
+                synchronized(spkJitterLock) {
+                    spkJitter = null
+                    lastSpeakerClearTurn = null
+                }
                 spkStreamId = streamId
                 spkSampleRate = sampleRate
                 synchronized(spkTrackLock) { spkTrack = track }
@@ -903,8 +903,11 @@ internal class VoiceAudioEngine(
         synchronized(spkJitterLock) {
             if (spkStreamId != streamId) return
             val jb = spkJitter?.takeIf { it.streamId == streamId }
-                ?: VoiceJitterBuffer(streamId, rate).also { spkJitter = it }
-            jb.push(packet, nowMs)
+                ?: VoiceJitterBuffer(streamId, rate).also { buffer ->
+                    lastSpeakerClearTurn?.let { buffer.clearForBargeIn(nowMs, it) }
+                    spkJitter = buffer
+                }
+            if (jb.push(packet, nowMs)) flushPlayback()
         }
     }
 
@@ -913,13 +916,20 @@ internal class VoiceAudioEngine(
     }
 
     /** Barge-in (`SPK_CLEAR`): drops queued audio and immediately runs `pause() / flush() / play()` without blocking on `write()`. */
-    override fun clearSpeaker(streamId: Long) {
-        if (spkStreamId != streamId) return
-        val nowMs = System.nanoTime() / 1_000_000L
-        val shouldFlush = synchronized(spkJitterLock) {
-            spkJitter?.takeIf { it.streamId == streamId }?.clearForBargeIn(nowMs) ?: true
+    override fun clearSpeaker(streamId: Long, turn: Long?): Boolean = synchronized(spkJitterLock) {
+        if (spkStreamId != streamId) return false
+        val last = lastSpeakerClearTurn
+        if (turn != null) {
+            if (last != null && (turn - last).toInt() <= 0) return false
+            lastSpeakerClearTurn = turn
         }
-        if (!shouldFlush) return
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (spkJitter?.clearForBargeIn(nowMs, turn) == false) return false
+        flushPlayback()
+        true
+    }
+
+    private fun flushPlayback() {
         spkGeneration.incrementAndGet()
         spkQueue.clear()
         synchronized(spkTrackLock) {
@@ -936,8 +946,19 @@ internal class VoiceAudioEngine(
     }
 
     /** Signals playback to stop and unblocks `track.write()`; `playbackLoop()`'s `finally` exclusively owns `track.release()`. */
+    override fun finishSpeaker(streamId: Long, onDrained: () -> Unit) {
+        synchronized(spkLock) {
+            if (spkStreamId == streamId && spkThread?.isAlive == true) {
+                speakerDrained = onDrained
+                return
+            }
+        }
+        onDrained()
+    }
+
     override fun stopSpeaker(streamId: Long?) {
         val threadToStop: Thread?
+        val notifyDrained: (() -> Unit)?
         synchronized(spkLock) {
             if (streamId != null && spkStreamId != streamId) return
             spkStreamId = null
@@ -945,6 +966,8 @@ internal class VoiceAudioEngine(
             spkQueue.clear()
             synchronized(spkJitterLock) { spkJitter = null }
             threadToStop = spkThread.also { spkThread = null }
+            notifyDrained = speakerDrained
+            speakerDrained = null
         }
         synchronized(sessionLock) {
             pendingRouteCheck?.let(mainHandler::removeCallbacks)
@@ -962,12 +985,44 @@ internal class VoiceAudioEngine(
         }
         smoothedSpk = 0f
         onSpeakerLevel(0f)
+        notifyDrained?.invoke()
     }
 
     private fun playbackLoop(streamId: Long, track: AudioTrack, initialGen: Int) {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
         var lastAudioAt = 0L
         var nextOpusTickNs = 0L
+        var writtenGeneration = initialGen
+        var framesWritten = 0L
+        var emptySince = 0L
+        // Short non-blocking writes let a CLEAR atomically invalidate the generation and flush the device.
+        fun write(pcm: ByteArray, offset: Int, length: Int, generation: Int): Boolean {
+            var at = offset
+            var stalledSince = 0L
+            while (at < offset + length && !Thread.currentThread().isInterrupted) {
+                val count = synchronized(spkTrackLock) {
+                    if (spkTrack !== track || spkStreamId != streamId) return false
+                    if (generation != spkGeneration.get() || focusSuspended) return true
+                    if (writtenGeneration != generation) {
+                        writtenGeneration = generation
+                        framesWritten = 0
+                    }
+                    track.write(pcm, at, offset + length - at, AudioTrack.WRITE_NON_BLOCKING)
+                }
+                if (count < 0) return false
+                if (count == 0) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (stalledSince == 0L) stalledSince = now
+                    if (now - stalledSince >= 1_000) return false
+                    Thread.sleep(2)
+                } else {
+                    stalledSince = 0L
+                    framesWritten += count / 2
+                    at += count
+                }
+            }
+            return true
+        }
         try {
             var startedPlaying = false
             synchronized(spkTrackLock) {
@@ -981,6 +1036,28 @@ internal class VoiceAudioEngine(
             }
             while (!Thread.currentThread().isInterrupted && spkStreamId == streamId) {
                 val jb = spkJitter
+                if (speakerDrained != null && spkQueue.isEmpty() &&
+                    synchronized(spkJitterLock) { (spkJitter?.queuedFrames() ?: 0) == 0 }) {
+                    if (focusSuspended || hungUp.get()) break
+                    // Allow one reordering window for audio that STOP overtook on UDP.
+                    val now = SystemClock.elapsedRealtime()
+                    if (emptySince == 0L) emptySince = now
+                    if (now - emptySince < 40) { Thread.sleep(5); continue }
+                    val generation = spkGeneration.get()
+                    if (writtenGeneration == generation && framesWritten > 0) {
+                        val tail = framesWritten
+                        // A short reply may not reach the platform's playback start threshold.
+                        val padding = ByteArray(track.bufferSizeInFrames * 2)
+                        write(padding, 0, padding.size, generation)
+                        val deadline = now + 1000L + padding.size * 500L / spkSampleRate
+                        while (spkStreamId == streamId && generation == spkGeneration.get() && !focusSuspended &&
+                            (track.playbackHeadPosition.toLong() and 0xffffffffL) < tail && SystemClock.elapsedRealtime() < deadline) {
+                            Thread.sleep(5)
+                        }
+                    }
+                    break
+                }
+                emptySince = 0L
                 if (jb != null && jb.streamId == streamId) {
                     val nowNs = System.nanoTime()
                     if (nextOpusTickNs == 0L) nextOpusTickNs = nowNs
@@ -1013,13 +1090,7 @@ internal class VoiceAudioEngine(
                     smoothedSpk = VoiceAudioMath.smoothLevel(smoothedSpk, level)
                     lastAudioAt = System.nanoTime()
                     onSpeakerLevel(smoothedSpk)
-                    val written = track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
-                    if (written < 0) {
-                        if (spkStreamId == streamId && !Thread.currentThread().isInterrupted) {
-                            Log.w(TAG, "AudioTrack write error=$written (stream=$streamId)")
-                        }
-                        if (written == AudioTrack.ERROR_DEAD_OBJECT || written == AudioTrack.ERROR_INVALID_OPERATION) break
-                    }
+                    if (!write(pcm, 0, pcm.size, genBefore)) break
                     continue
                 }
 
@@ -1039,14 +1110,7 @@ internal class VoiceAudioEngine(
                 smoothedSpk = VoiceAudioMath.smoothLevel(smoothedSpk, level)
                 lastAudioAt = System.nanoTime()
                 onSpeakerLevel(smoothedSpk)
-                // Never hold spkTrackLock across blocking write so clearSpeaker() / stopSpeaker() can interrupt immediately.
-                val written = track.write(chunk.pcm, chunk.offset, chunk.length, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) {
-                    if (spkStreamId == streamId && !Thread.currentThread().isInterrupted) {
-                        Log.w(TAG, "AudioTrack write error=$written (stream=$streamId)")
-                    }
-                    if (written == AudioTrack.ERROR_DEAD_OBJECT || written == AudioTrack.ERROR_INVALID_OPERATION) break
-                }
+                if (!write(chunk.pcm, chunk.offset, chunk.length, chunk.generation)) break
             }
         } catch (_: InterruptedException) {
         } catch (e: Exception) {
@@ -1061,6 +1125,14 @@ internal class VoiceAudioEngine(
                 smoothedSpk = 0f
                 onSpeakerLevel(0f)
             }
+            val notify = synchronized(spkLock) {
+                if (spkThread !== Thread.currentThread()) null else {
+                    spkThread = null
+                    spkStreamId = null
+                    speakerDrained.also { speakerDrained = null }
+                }
+            }
+            notify?.invoke()
             Log.i(TAG, "speaker stopped stream=$streamId")
         }
     }

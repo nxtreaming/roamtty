@@ -85,12 +85,21 @@ data class AgentLaunch(val agent: CodingAgent, val directory: String, val mode: 
         } else {
             agentCommand
         }
-        return WindowsShell.launch(dir, "${micPrefix}if (Get-Command $cmd -CommandType Application -ErrorAction SilentlyContinue) { " +
-            "$uncGuard; ${effectiveCommand.replaceFirst(agent.command, cmd)} } else { $effectiveCommand }")
+        val invoke = "if (Get-Command $cmd -CommandType Application -ErrorAction SilentlyContinue) { " +
+            "$uncGuard; ${effectiveCommand.replaceFirst(agent.command, cmd)} } else { $effectiveCommand }"
+        return WindowsShell.launch(dir, micPrefix + if (agent == CodingAgent.AGY) windowsAgyInvocation(invoke) else invoke)
     }
 
     /** Session title: the agent and the folder it works in. */
     val title: String get() = "${agent.shortLabel} · ${directory.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }}"
 }
+
+/** Records the endpoint in the pane that starts the process, after PowerShell resolves its environment. */
+internal fun windowsAgyInvocation(invoke: String): String =
+    "\$roamttyPane = \$env:TMUX_PANE; " +
+        "if (\$roamttyPane -match '^%[0-9]+$') { psmux set-option -p -t \$roamttyPane '@roamtty_agy_mic' \$env:ANTIGRAVITY_MIC 2>\$null }; " +
+        "try { $invoke } finally { \$roamttyExit = \$LASTEXITCODE; " +
+        "if (\$roamttyPane -match '^%[0-9]+$') { psmux set-option -p -u -t \$roamttyPane '@roamtty_agy_mic' 2>\$null }; " +
+        "\$global:LASTEXITCODE = \$roamttyExit }"
 
 internal fun shellQuote(value: String) = "'" + value.replace("'", "'\\''") + "'"

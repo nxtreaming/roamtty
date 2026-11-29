@@ -10,10 +10,15 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import io.itermux.app.ItermuxApp
 import io.itermux.app.data.Host
+import io.itermux.app.data.hasSameLoginAs
 import io.itermux.app.data.credentialsFor
+import io.itermux.app.desktop.desktopFor
+import io.itermux.app.data.logsInUnattended
+import io.itermux.app.data.missingPrivateKey
 import io.itermux.app.data.multiplexer
 import io.itermux.app.data.needsTypedSecret
 import io.itermux.app.data.newSessionMode
+import io.itermux.app.data.sessionLogin
 import io.itermux.app.desktop.DesktopConnection
 import io.itermux.app.login.PendingPrompt
 import io.itermux.app.session.AgentLaunch
@@ -75,8 +80,8 @@ internal class ScreenActions(
     /** The bound service, or null after telling the user it is not ready yet. */
     private fun readyService(): SessionService? = service ?: run { toast(tr("会话服务尚未就绪，请稍后重试")); null }
 
-    /** The saved copy of [host]: one edited since a session copied it (a password saved, plugins found) wins. */
-    fun savedHost(host: Host) = hosts.firstOrNull { it.id == host.id } ?: host
+    /** Refresh credentials and detected plugins only from the same SSH login. */
+    fun savedHost(host: Host) = host.sessionLogin(hosts.firstOrNull { it.id == host.id })
 
     /** Whether [session] is connected, read from the collected states so the screen recomposes when it changes. */
     fun connected(session: TerminalConnection) = (sessionStates.value[session.id] ?: session.state.value).phase == Phase.CONNECTED
@@ -88,8 +93,8 @@ internal class ScreenActions(
 
     /** Opens the detail page of the selected session's host; the host list when that host is gone. */
     fun showSessionHost() {
-        val hostId = sessions.find { it.id == state.selected }?.host?.id
-        if (hostId != null && hosts.any { it.id == hostId }) state.showHost(hostId)
+        val card = sessions.find { it.id == state.selected }
+        if (card != null && card.sourceConfirmed && hosts.any { it.hasSameLoginAs(card.host) }) state.showHost(card.host.id)
         else state.page = AppPage.HOME
     }
 
@@ -132,8 +137,21 @@ internal class ScreenActions(
 
     /** Asks for an unsaved password, or an encrypted key's passphrase, first. */
     fun begin(request: ConnectRequest) {
-        if (request.host.needsTypedSecret(app.vault)) state.connectRequest = request
+        val cardId = request.reuseSessionId ?: request.terminateSessionId
+        if (cardId != null && sessionById(cardId)?.sourceConfirmed == false) {
+            state.confirmSourceRequest = request
+            return
+        }
+        if (request.host.missingPrivateKey) {
+            toast(trf("请先在主机设置中恢复 %s 的登录目标并重新导入 SSH 私钥。", request.host.username + "@" + request.host.target().endpoint))
+        } else if (request.host.needsTypedSecret(app.vault)) state.connectRequest = request
         else start(request)
+    }
+
+    fun confirmSource(request: ConnectRequest) {
+        state.confirmSourceRequest = null
+        val id = request.reuseSessionId ?: request.terminateSessionId ?: return
+        if (service?.confirmSource(id, request.host) == true) begin(request)
     }
 
     fun connect(host: Host, mode: SessionMode, title: String = "", reuseSessionId: String? = null, openFilesAfterConnect: Boolean = false) {
@@ -150,18 +168,22 @@ internal class ScreenActions(
                 if (request.desktopSmall) state.pipDesktopHostId = request.host.id
             }
             request.voice -> {
-                val targetSession = sessions.firstOrNull { it.id == request.voiceSessionId }
-                if (targetSession != null) {
+                val targetSession = request.voiceSession
+                val backend = request.voiceBackend
+                if (targetSession != null && backend != null && sessionById(targetSession.id) === targetSession &&
+                    request.voiceInputEpoch != null && targetSession.inputEpoch == request.voiceInputEpoch &&
+                    targetSession.state.value.phase == Phase.CONNECTED && resolveVoiceBackend(targetSession) == backend) {
                     launchVoice(
                         session = targetSession,
-                        host = request.host,
+                        originEpoch = request.voiceInputEpoch,
+                        login = request.host,
                         mode = request.voiceMode ?: VoiceMode.LIVE,
                         route = request.voiceRoute ?: AudioRoute.SPEAKER,
-                        backend = request.voiceBackend ?: resolveVoiceBackend(targetSession),
+                        backend = backend,
                         password = password,
                         passphrase = passphrase,
                     )
-                }
+                } else toast(tr("终端连接已变更，请在当前终端重新拨号"))
             }
             else -> start(request, password, passphrase)
         }
@@ -172,7 +194,7 @@ internal class ScreenActions(
      * see [SessionService.close] for the rest.
      */
     fun closeSession(session: TerminalConnection) {
-        if (session.closeForgets(session.state.value.active)) begin(session.terminateRequest())
+        if (session.closeForgets(session.state.value.active)) begin(session.terminateRequest(savedHost(session.host)))
         else service?.close(session.id)
     }
 
@@ -183,14 +205,15 @@ internal class ScreenActions(
     fun forceDelete(session: TerminalConnection) {
         val bound = service ?: return
         if (session.state.value.active) return
-        if (session.host.needsTypedSecret(app.vault)) {
+        val login = savedHost(session.host)
+        if (!session.sourceConfirmed || !login.logsInUnattended(app.vault)) {
             bound.forget(session.id)
             toast(trf("会话卡片已移除，但未能终止远端会话：%s", tr("没有已保存的登录信息")))
             return
         }
         scope.launch {
             val failure = try {
-                val credentials = withContext(Dispatchers.IO) { app.vault.credentialsFor(session.host, "", "") }
+                val credentials = withContext(Dispatchers.IO) { app.vault.credentialsFor(login, "", "") }
                 try { bound.forceDelete(session.id, credentials) } finally { credentials.clear() }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -203,7 +226,7 @@ internal class ScreenActions(
 
     /** tmux restarts the pane over the live connection; a plain shell gets a fresh one by reconnecting. */
     fun restartSession(session: TerminalConnection) {
-        if (session.mode != SessionMode.TMUX) begin(session.reconnectRequest())
+        if (session.mode != SessionMode.TMUX) begin(session.reconnectRequest(savedHost(session.host)))
         else scope.launch { if (!session.restartPane()) toast(tr("未能重启会话，请检查连接后重试")) }
     }
 
@@ -211,7 +234,7 @@ internal class ScreenActions(
     fun switchToShell(session: TerminalConnection) {
         service?.close(session.id)
         service?.forget(session.id)
-        connect(session.host, SessionMode.SHELL, session.title.value)
+        connect(savedHost(session.host), SessionMode.SHELL, session.title.value)
     }
 
     /** A new session in [directory]; with [agent], that agent is started there and names the session. */
@@ -246,7 +269,7 @@ internal class ScreenActions(
     /** The desktop button: straight in when it is already open, else log in (asking for an unsaved secret first). */
     fun openDesktop(host: Host) {
         val bound = readyService() ?: return
-        val existing = bound.desktops[host.id]
+        val existing = bound.desktops.connections.value.desktopFor(host)
         if (existing != null && existing.active) {
             state.showDesktop(host.id)
             return
@@ -257,8 +280,8 @@ internal class ScreenActions(
 
     /** The dock's desktop button: the host's desktop in the small window over the terminal, or gone again. */
     fun toggleDesktopPip(host: Host) {
-        if (state.pipDesktopHostId == host.id) { state.pipDesktopHostId = null; return }
-        val existing = service?.desktops?.get(host.id)
+        val existing = desktopFor(host)
+        if (state.pipDesktopHostId == host.id && existing != null) { state.pipDesktopHostId = null; return }
         if (existing == null || !existing.active) {
             // A secret to type is asked for first; the desktop then opens small all the same.
             if (host.needsTypedSecret(app.vault)) {
@@ -275,12 +298,23 @@ internal class ScreenActions(
      * (a rotation recreates the activity), the map still holds the empty value it had before.
      */
     fun desktopOf(hostId: String?): DesktopConnection? =
-        hostId?.let { openDesktops.value[it] ?: service?.desktops?.get(it) }
+        hostId?.let { (service?.desktops?.connections?.value ?: openDesktops.value)[it] }
+
+    fun desktopFor(host: Host): DesktopConnection? =
+        (service?.desktops?.connections?.value ?: openDesktops.value).desktopFor(host)
+
+    fun closeDesktop(host: Host) {
+        val desktops = service?.desktops ?: return
+        if (desktops.connections.value.desktopFor(host) != null) desktops.close(host.id)
+    }
 
     fun closeDesktop(hostId: String) { service?.desktops?.close(hostId) }
 
-    fun voiceOf(hostId: String?): VoiceConnection? =
-        hostId?.let { openVoices.value[it] ?: service?.voices?.get(it) }
+    fun voiceOf(session: TerminalConnection): VoiceConnection? =
+        (service?.voices?.connections?.value ?: openVoices.value)[session.host.id]?.takeIf { it.sessionId == session.id }
+
+    /** A tap queued on a previous call must never send a control key to its replacement. */
+    private fun currentVoice(voice: VoiceConnection?) = voice?.takeIf { service?.voices?.get(it.host.id) === it }
 
     fun closeVoice(hostId: String) { service?.stopVoice(hostId) }
 
@@ -293,26 +327,30 @@ internal class ScreenActions(
         if (session.voiceAgent() == CodingAgent.CODEX) VoiceBackend.CODEX else VoiceBackend.AGY
 
     /** Starts an `agy` or `codex` voice session (asking for an unsaved SSH secret first if needed). */
-    fun startVoice(session: TerminalConnection, host: Host, mode: VoiceMode, route: AudioRoute) {
+    fun startVoice(session: TerminalConnection, mode: VoiceMode, route: AudioRoute) {
+        val host = savedHost(session.host)
+        val epoch = session.inputEpoch ?: return
         val backend = resolveVoiceBackend(session)
         if (host.needsTypedSecret(app.vault)) {
             state.connectRequest = ConnectRequest(
                 host = host,
                 mode = SessionMode.SHELL,
                 voice = true,
-                voiceSessionId = session.id,
+                voiceSession = session,
+                voiceInputEpoch = epoch,
                 voiceMode = mode,
                 voiceRoute = route,
                 voiceBackend = backend,
             )
             return
         }
-        launchVoice(session, host, mode, route, backend)
+        launchVoice(session, epoch, host, mode, route, backend)
     }
 
     private fun launchVoice(
         session: TerminalConnection,
-        host: Host,
+        originEpoch: Long,
+        login: Host,
         mode: VoiceMode,
         route: AudioRoute,
         backend: VoiceBackend,
@@ -320,58 +358,50 @@ internal class ScreenActions(
         passphrase: String = "",
     ) {
         val bound = readyService() ?: return
+        val host = session.host.sessionLogin(login)
         val targetSessionId = session.id
+        fun ownsTerminal() = bound.sessions.value.any { it === session } && session.inputEpoch == originEpoch
+        if (!ownsTerminal()) return
+        fun writeOwnerKey(key: String) = ownsTerminal() && session.writeAgyKey(key, originEpoch)
         val ownerTmux = session.remoteSessionName.takeIf { session.mode == SessionMode.TMUX }
         // End any other active agy /voice session cleanly (F7) before VoiceRegistry hands over audio.
         bound.voices.live.forEach { existing ->
             if (existing.backend == VoiceBackend.AGY && existing.startKeySent && existing.sessionId != targetSessionId) {
-                val prevSession = sessionById(existing.sessionId)
-                if (prevSession != null && prevSession.state.value.phase == Phase.CONNECTED) {
-                    prevSession.write("\u001b[18~")
-                }
+                existing.writeOwnerKey("\u001b[18~")
             }
         }
-        bound.startVoice(host, targetSessionId, password, passphrase, mode, route, backend, ownerTmux) { _, micPort ->
-            val target = sessionById(targetSessionId)
-            if (target == null || target.state.value.phase != Phase.CONNECTED) {
+        bound.startVoice(host, targetSessionId, password, passphrase, mode, route, backend, ownerTmux,
+            readCodexThread = {
+                if (ownsTerminal()) session.readCodexThread(originEpoch) else null
+            }) { _, _ ->
+            if (!ownsTerminal() || session.state.value.phase != Phase.CONNECTED) {
                 return@startVoice VoiceReadyOutcome.SESSION_GONE
             }
             if (backend == VoiceBackend.CODEX) {
-                if (target.voiceAgent() != CodingAgent.CODEX) {
+                if (session.voiceAgent() != CodingAgent.CODEX) {
                     return@startVoice VoiceReadyOutcome.AGY_EXITED
                 }
                 // Codex voice bridges directly over app-server WebRTC — no terminal hotkeys or loopback port checks.
                 return@startVoice VoiceReadyOutcome.INJECTED
             }
-            if (!target.isAgyActive()) {
-                return@startVoice VoiceReadyOutcome.AGY_EXITED
-            }
-            if (micPort != io.itermux.desktop.VoiceProtocol.DEFAULT_MIC_PORT) {
-                toast(trf("语音端口 24713 被占用，已改用 %d；若当前 agy 无响应请重启会话", micPort))
-            }
-            // Trigger agy's native interactive live voice hotkey (F6) once the bridge & ANTIGRAVITY_MIC are ready.
-            target.write("\u001b[17~")
-            VoiceReadyOutcome.INJECTED
-        }
+            if (writeOwnerKey("\u001b[17~")) VoiceReadyOutcome.INJECTED else VoiceReadyOutcome.AGY_EXITED
+        }.writeOwnerKey = ::writeOwnerKey
     }
 
-    fun toggleVoiceMute(host: Host) {
-        val voice = voiceOf(host.id) ?: return
+    fun toggleVoiceMute(shown: VoiceConnection?) {
+        val voice = currentVoice(shown) ?: return
         val muted = voice.toggleMute() ?: return
         if (voice.backend == VoiceBackend.AGY) {
             // F6 pauses/resumes agy voice capture on the owning session only.
-            val target = sessionById(voice.sessionId)
-            if (target != null && target.state.value.phase == Phase.CONNECTED) {
-                target.write("\u001b[17~")
-            }
+            voice.writeOwnerKey("\u001b[17~")
             toast(tr(if (muted) "已静音（F6）" else "已恢复麦克风"))
         } else {
             toast(tr(if (muted) "已静音" else "已恢复麦克风"))
         }
     }
 
-    fun cycleVoiceRoute(host: Host) {
-        val voice = voiceOf(host.id) ?: return
+    fun cycleVoiceRoute(shown: VoiceConnection?) {
+        val voice = currentVoice(shown) ?: return
         val route = voice.cycleAudioRoute()
         val label = when (route) {
             AudioRoute.SPEAKER -> tr("已切换扬声器")
@@ -381,16 +411,13 @@ internal class ScreenActions(
         toast(label)
     }
 
-    fun hangupVoice(host: Host) {
-        val voice = voiceOf(host.id)
-        if (voice != null && voice.backend == VoiceBackend.AGY && voice.startKeySent) {
+    fun hangupVoice(shown: VoiceConnection?) {
+        val voice = currentVoice(shown) ?: return
+        if (voice.backend == VoiceBackend.AGY && voice.startKeySent) {
             // F7 ends agy's active voice mode only if the start key was actually sent to the owning connected session.
-            val target = sessionById(voice.sessionId)
-            if (target != null && target.state.value.phase == Phase.CONNECTED) {
-                target.write("\u001b[18~")
-            }
+            voice.writeOwnerKey("\u001b[18~")
         }
-        service?.stopVoice(host.id)
+        service?.stopVoice(voice.host.id)
     }
 
     fun desktopSupported(host: Host): Boolean {

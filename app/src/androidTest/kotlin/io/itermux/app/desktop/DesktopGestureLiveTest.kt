@@ -534,15 +534,19 @@ class DesktopGestureLiveTest {
                 return P(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k)
             }
             val down = mutableListOf<Int>() // finger indices touching, in landing order
+            val lifted = mutableSetOf<Int>()
             var downTime = 0L
             // Stamped when sent: injecting can fall behind the plan, and the page's timers run on the real clock.
-            fun send(action: Int, @Suppress("UNUSED_PARAMETER") planned: Long, ms: Long) {
+            fun send(action: Int, ms: Long) {
                 val time = SystemClock.uptimeMillis()
                 val props = down.map { MotionEvent.PointerProperties().apply { id = it; toolType = MotionEvent.TOOL_TYPE_FINGER } }.toTypedArray()
                 val coords = down.map { i -> val p = where(all[i], ms); MotionEvent.PointerCoords().apply { x = p.x; y = p.y; pressure = 1f; size = 0.1f } }.toTypedArray()
                 val e = MotionEvent.obtain(downTime, time, action, down.size, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
-                ui.injectInputEvent(e, true)
-                e.recycle()
+                // Waiting for each MOVE stretches a 150 ms flick into a hold on a busy device.
+                // InputDispatcher preserves the order, and the final UP waits for delivery.
+                try {
+                    check(ui.injectInputEvent(e, action == MotionEvent.ACTION_UP))
+                } finally { e.recycle() }
             }
             var ms = 0L
             while (true) {
@@ -552,23 +556,21 @@ class DesktopGestureLiveTest {
                 // Fingers landing now.
                 for (i in all.indices) if (i !in down && i !in lifted && begins[i] <= ms) {
                     down += i
-                    if (down.size == 1) { downTime = SystemClock.uptimeMillis(); send(MotionEvent.ACTION_DOWN, time, ms) }
-                    else send(MotionEvent.ACTION_POINTER_DOWN or ((down.size - 1) shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), time, ms)
+                    if (down.size == 1) { downTime = SystemClock.uptimeMillis(); send(MotionEvent.ACTION_DOWN, ms) }
+                    else send(MotionEvent.ACTION_POINTER_DOWN or ((down.size - 1) shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), ms)
                 }
-                if (down.isNotEmpty()) send(MotionEvent.ACTION_MOVE, time, ms)
+                if (down.isNotEmpty()) send(MotionEvent.ACTION_MOVE, ms)
                 // Fingers lifting now.
                 for (i in down.toList()) if (ends[i] <= ms) {
                     val index = down.indexOf(i)
-                    if (down.size == 1) send(MotionEvent.ACTION_UP, time, ms)
-                    else send(MotionEvent.ACTION_POINTER_UP or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), time, ms)
+                    if (down.size == 1) send(MotionEvent.ACTION_UP, ms)
+                    else send(MotionEvent.ACTION_POINTER_UP or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), ms)
                     down.remove(i); lifted += i
                 }
                 if (ms >= last && down.isEmpty()) break
-                ms += STEP_MS
+                ms = maxOf(ms + STEP_MS, SystemClock.uptimeMillis() - start).coerceAtMost(last)
             }
-            lifted.clear()
         }
-        private val lifted = mutableSetOf<Int>()
     }
 
     companion object { const val PREFIX = "GESTURE " }
