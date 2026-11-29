@@ -106,7 +106,7 @@ PrintLastLog no
 MaxStartups 50:30:100
 MaxSessions 30
 Subsystem sftp internal-sftp
-SetEnv PATH=$FIXTURE/bin ROAMTTY_DESKTOP_TEST=1
+SetEnv PATH=$FIXTURE/bin DISPLAY=:$DESKTOP_DISPLAY ROAMTTY_DESKTOP_TEST=1
 LogLevel ERROR
 EOF
   # mosh needs UDP, which adb reverse cannot carry, so the fixture hides mosh-server and terminals use SSH.
@@ -145,7 +145,8 @@ start_desktop() {
   # Every run installs the plugin from scratch, as a first use does.
   sudo rm -rf /tmp/roamtty-e2e/home/.roamtty
   if command -v Xvfb >/dev/null && command -v xterm >/dev/null; then
-    sudo -u "$USER_NAME" env HOME="$HOME_DIR" setsid Xvfb ":$DESKTOP_DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 < /dev/null &
+    # Desktop discovery also reads the fixture user's process environments. Xvfb must not advertise the caller's display.
+    sudo -u "$USER_NAME" env -u DISPLAY HOME="$HOME_DIR" setsid Xvfb ":$DESKTOP_DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 < /dev/null &
     for _ in $(seq 1 25); do [ -S "/tmp/.X11-unix/X$DESKTOP_DISPLAY" ] && break; sleep 0.2; done
     sudo -u "$USER_NAME" env HOME="$HOME_DIR" DISPLAY=":$DESKTOP_DISPLAY" setsid xterm -geometry 100x30+0+0 -fa Monospace -fs 14 \
       -e bash --noprofile --norc >/dev/null 2>&1 < /dev/null &
