@@ -90,6 +90,19 @@ class E2eFeatureTest {
         compose.waitUntil(5_000) { E2e.exists(compose, hasTestTag("home-tab-sessions") and isSelected()) }
     }
 
+    private fun rotateAndWaitForLayout(orientation: Int) {
+        compose.activityRule.scenario.onActivity { it.requestedOrientation = orientation }
+        val landscape = orientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        // During rotation Compose can still see the outgoing window and wait forever for its next frame.
+        compose.waitUntil(8_000) {
+            compose.runOnUiThread {
+                val window = compose.activity.window.decorView
+                window.isAttachedToWindow && window.width > 0 && window.height > 0 &&
+                    if (landscape) window.width > window.height else window.height > window.width
+            }
+        }
+    }
+
     private fun backToHome() {
         repeat(4) {
             if (E2e.exists(compose, hasTestTag("home-pager"))) return
@@ -1239,7 +1252,7 @@ class E2eFeatureTest {
         // In landscape the continue sheet keeps the picked session on a card above the button.
         // 新建会话 lives on the sessions tab; back from the host page lands on the hosts tab.
         sessionsTab()
-        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        rotateAndWaitForLayout(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
         click("add-session")
         click("new-session-pick-continue")
         E2e.waitTag(compose, "continue-bar")
@@ -1247,10 +1260,11 @@ class E2eFeatureTest {
         compose.onNodeWithTag("continue-attach").assert(hasText("打开会话"))
         E2e.capture(compose, "f22-continue-landscape")
         // Turning back with the sheet up keeps it up.
-        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        rotateAndWaitForLayout(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
         E2e.waitTag(compose, "continue-attach")
-        // Portrait has no continue-close: that button belongs to the landscape bar.
-        Espresso.pressBackUnconditionally()
+        // The sheet owns its own window. After rotation, send Back to the focused window.
+        E2e.waitGone(compose, hasTestTag("continue-bar"))
+        E2e.shell("input keyevent KEYCODE_BACK")
         compose.waitUntil(5_000) { !E2e.exists(compose, hasTestTag("continue-sheet")) }
     }
 
