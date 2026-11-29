@@ -35,6 +35,9 @@ import io.itermux.app.login.pageLogin
 /** Host and the one-time secrets typed for it; the sheet's SSH login lives while the sheet is open. */
 internal data class PluginTarget(val host: Host, val password: String = "", val passphrase: String = "")
 
+/** A completed probe can report an unsupported remote shell without an installed set. */
+internal data class PluginProbe(val installed: Set<HostPlugin>?)
+
 /** The most installer output kept to tell how an install ended; the log shown is shorter still. */
 private const val MAX_INSTALL_OUTPUT = 256 * 1024
 
@@ -46,13 +49,11 @@ internal class HostPluginsController(private val app: ItermuxApp, private val ta
     val host get() = target.host
     val pending = MutableStateFlow<PendingPrompt?>(null)
     val connection = MutableStateFlow(ConnectionState(Phase.CONNECTING))
-    /** null while probing, or when the host cannot be probed (e.g. Windows cmd or PowerShell). */
-    val plugins = MutableStateFlow<Set<HostPlugin>?>(null)
+    val probe = MutableStateFlow<PluginProbe?>(null)
     /** Picks the install hints shown for this host. */
     val system = MutableStateFlow<HostSystem?>(null)
     /** cmd.exe or PowerShell answered instead of a POSIX shell: psmux replaces tmux and mosh. */
     val nativeWindows = MutableStateFlow(host.installedPlugins?.contains(HostPlugin.PSMUX) == true)
-    val probed = MutableStateFlow(false)
     val installing = MutableStateFlow<HostPlugin?>(null)
     val log = MutableStateFlow<List<String>>(emptyList())
     val result = MutableStateFlow<Pair<HostPlugin, HostPluginInstaller.Result>?>(null)
@@ -68,7 +69,7 @@ internal class HostPluginsController(private val app: ItermuxApp, private val ta
         requests.close()
         requests = Channel(Channel.CONFLATED)
         val queue = requests
-        probed.value = false
+        probe.value = null
         connection.value = ConnectionState(Phase.CONNECTING)
         job = scope.launch {
             var credentials: Credentials? = null
@@ -99,8 +100,7 @@ internal class HostPluginsController(private val app: ItermuxApp, private val ta
     }
 
     private suspend fun save(found: Set<HostPlugin>?) {
-        plugins.value = found
-        probed.value = true
+        probe.value = PluginProbe(found)
         if (found != null) app.database.hosts().updatePlugins(host.id, host.address, host.port, host.username, HostPlugin.encode(found))
     }
 
@@ -144,8 +144,7 @@ internal class HostPluginsController(private val app: ItermuxApp, private val ta
 @Composable
 internal fun HostPluginsSheet(controller: HostPluginsController, onDismiss: () -> Unit) {
     val connection by controller.connection.collectAsStateWithLifecycle()
-    val plugins by controller.plugins.collectAsStateWithLifecycle()
-    val probed by controller.probed.collectAsStateWithLifecycle()
+    val probe by controller.probe.collectAsStateWithLifecycle()
     val system by controller.system.collectAsStateWithLifecycle()
     val nativeWindows by controller.nativeWindows.collectAsStateWithLifecycle()
     val installing by controller.installing.collectAsStateWithLifecycle()
@@ -154,9 +153,11 @@ internal fun HostPluginsSheet(controller: HostPluginsController, onDismiss: () -
     val pending by controller.pending.collectAsStateWithLifecycle()
     var sudoPassword by remember { mutableStateOf("") }
     val host = controller.host
-    val ready = connection.phase == Phase.CONNECTED && probed
     val landscape = isLandscape()
     AppSheet(onDismiss = onDismiss, fullScreen = landscape, wide = landscape) {
+        val completed = probe
+        val plugins = completed?.installed
+        val ready = connection.phase == Phase.CONNECTED && completed != null
         if (landscape) {
             // Landscape, where height is short: one flat bar like the launch sheet's, check again as its refresh button.
             LandscapeBar(tr("安装插件"), detail = host.name, leading = {
@@ -180,7 +181,7 @@ internal fun HostPluginsSheet(controller: HostPluginsController, onDismiss: () -
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
                     TextButton(onClick = controller::start, modifier = Modifier.testTag("host-plugins-retry")) { Text(tr("重新连接")) }
                 }
-                probed && plugins == null -> Text(if (system == HostSystem.WINDOWS) tr("无法通过 PowerShell 检测插件。请确认主机可运行 powershell.exe，或把 OpenSSH 的默认 shell 设为 MSYS2 或 Cygwin 的 bash 后重试。")
+                ready && plugins == null -> Text(if (system == HostSystem.WINDOWS) tr("无法通过 PowerShell 检测插件。请确认主机可运行 powershell.exe，或把 OpenSSH 的默认 shell 设为 MSYS2 或 Cygwin 的 bash 后重试。")
                     else tr("无法检测插件。目前支持 Linux、macOS、BSD 和 Windows 主机。"),
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = Spacing.Page))
             }
