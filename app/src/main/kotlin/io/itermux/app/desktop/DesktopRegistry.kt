@@ -2,6 +2,7 @@ package io.itermux.app.desktop
 
 import io.itermux.app.ItermuxApp
 import io.itermux.app.data.Host
+import io.itermux.app.data.hasSameLoginAs
 import io.itermux.desktop.DesktopPhase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +26,7 @@ internal class DesktopRegistry(private val app: ItermuxApp, private val scope: C
      */
     fun open(host: Host, password: String, passphrase: String, width: Int, height: Int, dpi: Int): DesktopConnection {
         val existing = mutable.value[host.id]
-        if (existing != null && existing.host.loginTarget == host.loginTarget && existing.active) {
+        if (existing != null && existing.host.hasSameLoginAs(host) && existing.active) {
             return existing
         }
         if (existing != null) {
@@ -77,4 +78,6 @@ internal class DesktopRegistry(private val app: ItermuxApp, private val scope: C
     fun closeAll() { mutable.value.keys.toList().forEach(::close) }
 }
 
-private val Host.loginTarget get() = listOf(address, port, username, auth)
+/** A saved row can move to a different SSH login while its previous desktop is still open. */
+internal fun Map<String, DesktopConnection>.desktopFor(host: Host) =
+    get(host.id)?.takeIf { it.host.hasSameLoginAs(host) }

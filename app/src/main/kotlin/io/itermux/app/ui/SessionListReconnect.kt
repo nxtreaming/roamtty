@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import io.itermux.app.data.Host
+import io.itermux.app.data.sessionLogin
 import io.itermux.app.session.SessionService
 import io.itermux.app.session.TerminalConnection
 import kotlinx.coroutines.delay
@@ -31,6 +32,7 @@ internal fun ReconnectFromSessionList(visible: Boolean, service: SessionService?
         if (!visible || service == null) return@LaunchedEffect
         service.awaitRestoration()
         service.sessions.value.forEach { session ->
+            if (!session.sourceConfirmed) return@forEach
             val saved = hosts.firstOrNull { it.id == session.host.id } ?: return@forEach
             val host = session.host.sessionLogin(saved)
             if (!loginUnattended(host)) return@forEach

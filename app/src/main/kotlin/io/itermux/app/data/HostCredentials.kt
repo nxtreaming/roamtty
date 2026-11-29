@@ -5,6 +5,15 @@ import io.itermux.ssh.Credentials
 import io.itermux.ssh.privateKeyNeedsPassphrase
 import java.util.concurrent.ConcurrentHashMap
 
+/** The saved host row and SSH address, account and authentication method defining one terminal login. */
+internal fun Host.hasSameLoginAs(other: Host) =
+    id == other.id && address == other.address && port == other.port && username == other.username && auth == other.auth
+
+/** A terminal may reuse updated credentials only when the saved row still describes its own login. */
+internal fun Host.sessionLogin(saved: Host?): Host = saved?.takeIf { hasSameLoginAs(it) } ?: this
+
+internal val Host.missingPrivateKey: Boolean get() = auth == AuthMethod.KEY.name && encryptedKey == null
+
 /** Whether opening the host page can log in by itself, or needs a password typed first. */
 internal val Host.needsTypedPassword: Boolean get() = auth == AuthMethod.PASSWORD.name && encryptedPassword == null
 
@@ -31,7 +40,7 @@ internal fun Host.needsTypedSecret(vault: SecretVault): Boolean {
  * that needs its passphrase would fail the login outright, and keyboard-interactive hosts ask their own questions.
  */
 internal fun Host.logsInUnattended(vault: SecretVault): Boolean =
-    auth != AuthMethod.INTERACTIVE.name && !needsTypedSecret(vault)
+    auth != AuthMethod.INTERACTIVE.name && !missingPrivateKey && !needsTypedSecret(vault)
 
 /**
  * The credentials of one login to [host]: its saved password or key, else the [password] typed for it, and a typed key

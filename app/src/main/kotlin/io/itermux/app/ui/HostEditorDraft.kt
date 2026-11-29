@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.itermux.app.ItermuxApp
 import io.itermux.app.data.Host
+import io.itermux.app.data.hasSameLoginAs
 import io.itermux.app.login.PendingPrompt
+import io.itermux.app.session.SessionJournal
 import io.itermux.app.tr
 import io.itermux.ssh.*
 import kotlinx.coroutines.*
@@ -90,7 +92,11 @@ internal class HostEditorDraft : ViewModel() {
                             encryptedKey = credentials?.privateKey?.let { app.vault.encrypt(it, "$id:key") },
                             keyLabel = label, os = kept?.os ?: HostSystem.UNKNOWN.name,
                             plugins = kept?.plugins)
-                            .also { app.database.hosts().save(it) }
+                            .also { edited ->
+                                if (original != null && !original.hasSameLoginAs(edited))
+                                    SessionJournal(app).rememberSourceBeforeEdit(original)
+                                app.database.hosts().save(edited)
+                            }
                     }
                 } finally { secret.fill(0); key?.fill(0); phrase?.fill(0) }
                 // Saving remains possible offline or without a password. The next authenticated

@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
     val key = request.host.auth == "KEY"
     AlertDialog(onDismissRequest = dismiss, title = { Text(trf("连接 %s", request.host.name)) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (request.voice || request.reuseSessionId != null) {
+            if (request.voice || request.desktop || request.reuseSessionId != null || request.terminateSessionId != null) {
                 val host = request.host
                 Text(host.username + "@" + host.target().endpoint)
             }

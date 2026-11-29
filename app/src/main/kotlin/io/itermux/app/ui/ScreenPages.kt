@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.itermux.app.R
 import io.itermux.app.data.Host
+import io.itermux.app.desktop.desktopFor
 import io.itermux.app.data.installedPlugins
 import io.itermux.app.desktop.DesktopConnection
 import io.itermux.app.session.TerminalConnection
@@ -150,10 +151,11 @@ internal fun HomePage(state: ScreenState, actions: ScreenActions, lists: HomeLis
                 desktop = { session ->
                     val host = actions.savedHost(session.host)
                     val idle = remember { MutableStateFlow<DesktopPhase>(DesktopPhase.Idle) }
-                    val desktopPhase by (desktops[host.id]?.phase ?: idle).collectAsStateWithLifecycle()
+                    val desktopPhase by (desktops.desktopFor(host)?.phase ?: idle).collectAsStateWithLifecycle()
                     val sessionState by session.state.collectAsStateWithLifecycle()
                     val offline = !actions.hostConnected(host) && reachability.statusOf(host) == HostReachability.Offline
-                    val button = actions.desktopButton(host, !offline, sessionState.phase == Phase.CONNECTED, desktopPhase)
+                    val button = if (session.sourceConfirmed) actions.desktopButton(host, !offline, sessionState.phase == Phase.CONNECTED, desktopPhase)
+                        else io.itermux.desktop.DesktopButton.HIDDEN
                     DesktopCardButton(button, "home-session-desktop-${session.id}") { actions.openDesktop(host) }
                 },
                 voice = { session ->
@@ -178,13 +180,13 @@ internal fun HomePage(state: ScreenState, actions: ScreenActions, lists: HomeLis
                 onLaunch = { host, forAgent -> state.launchRequest = LaunchRequest(host, forAgent) },
                 desktop = { host ->
                     val idle = remember { MutableStateFlow<DesktopPhase>(DesktopPhase.Idle) }
-                    val desktopPhase by (desktops[host.id]?.phase ?: idle).collectAsStateWithLifecycle()
+                    val desktopPhase by (desktops.desktopFor(host)?.phase ?: idle).collectAsStateWithLifecycle()
                     // A host needs no open session for its desktop: the desktop logs in on its own. An
                     // offline one keeps its picture, so it is derived as if online; its card knows better.
                     actions.desktopButton(host, online = true, sessionConnected = true, desktopPhase)
                 },
                 onDesktop = actions::openDesktop,
-                onDisconnectDesktop = { host -> actions.closeDesktop(host.id) },
+                onDisconnectDesktop = { host -> actions.closeDesktop(host) },
                 compact = compact)
         }
     }
@@ -236,7 +238,7 @@ internal fun ColumnScope.DesktopRoute(connection: DesktopConnection, state: Scre
         DesktopPage(connection,
             // Opened from the terminal's small window: back to that terminal, the desktop small again.
             onLeave = { state.page = if (returnsToTerminal()) AppPage.TERMINAL else AppPage.HOME },
-            onDisconnect = { actions.closeDesktop(desktopHost.id); state.page = AppPage.HOME },
+            onDisconnect = { actions.closeDesktop(desktopHost); state.page = AppPage.HOME },
             onFiles = { actions.browseFiles(actions.savedHost(desktopHost)) },
             modifier = Modifier.weight(1f))
     }
@@ -248,25 +250,26 @@ internal fun ColumnScope.TerminalRoute(active: TerminalConnection, sessions: Lis
     voices: Map<String, VoiceConnection>, state: ScreenState, actions: ScreenActions, lightTheme: Boolean) {
     // Reconnecting preserves the journal id but replaces the transport and emulator.
     key(active) {
-        // The saved host, not the session's copy: a password saved since then spares a prompt.
         val host = actions.savedHost(active.host)
-        val reconnect = { actions.begin(active.reconnectRequest(actions.savedHost(active.host))) }
+        val reconnect = { actions.begin(active.reconnectRequest(host)) }
         val activeState by active.state.collectAsStateWithLifecycle()
         val autoReconnect = reconnectsOnOpen(activeState)
         // Set once the automatic attempt left this entry disconnected, e.g. a dismissed password prompt.
         var autoTried by remember { mutableStateOf(false) }
         LaunchedEffect(autoReconnect) {
             if (!autoReconnect) return@LaunchedEffect
-            val last = state.autoReconnectedAt[active.id]
-            if (last != null) delay(last + AUTO_RECONNECT_INTERVAL_MS - SystemClock.elapsedRealtime())
-            state.autoReconnectedAt[active.id] = SystemClock.elapsedRealtime()
+            if (active.sourceConfirmed) {
+                val last = state.autoReconnectedAt[active.id]
+                if (last != null) delay(last + AUTO_RECONNECT_INTERVAL_MS - SystemClock.elapsedRealtime())
+                state.autoReconnectedAt[active.id] = SystemClock.elapsedRealtime()
+            }
             autoTried = true
             reconnect()
         }
-        val desktopReady = actions.desktopReady(host)
-        val pipDesktop = state.pipDesktopHostId?.takeIf { it == host.id }?.let(actions::desktopOf)
+        val desktopReady = active.sourceConfirmed && actions.desktopReady(host)
+        val pipDesktop = if (active.sourceConfirmed && state.pipDesktopHostId == host.id) actions.desktopFor(host) else null
         // Attach voice pet and controls strictly to the owning terminal session so other tabs on the same host never receive F5/F6/F7.
-        val voiceConnection = actions.voiceOf(host.id)?.takeIf { it.sessionId == active.id }
+        val voiceConnection = actions.voiceOf(active)
         val idleVoice = remember { MutableStateFlow(VoiceUiState()) }
         val voiceUi by (voiceConnection?.ui ?: idleVoice).collectAsStateWithLifecycle()
         val voicePendingFlow = remember(voiceConnection) { voiceConnection?.pending ?: MutableStateFlow(null) }
@@ -291,7 +294,7 @@ internal fun ColumnScope.TerminalRoute(active: TerminalConnection, sessions: Lis
             pip = TerminalPip(desktop = pipDesktop,
                 onTap = { state.showDesktopFromSmallWindow(host.id) }, onClose = { state.pipDesktopHostId = null },
                 onFull = {
-                    if (state.pipDesktopHostId == host.id && actions.desktopOf(host.id) != null) state.showDesktopFromSmallWindow(host.id)
+                    if (state.pipDesktopHostId == host.id && actions.desktopFor(host) != null) state.showDesktopFromSmallWindow(host.id)
                     else actions.openDesktop(host)
                 }.takeIf { desktopReady }),
             voice = TerminalVoice(
@@ -302,9 +305,9 @@ internal fun ColumnScope.TerminalRoute(active: TerminalConnection, sessions: Lis
                 bluetoothAvailable = voiceUi.bluetoothAvailable,
                 checkBluetoothAvailable = actions::isBluetoothAudioAvailable,
                 onStart = { mode, route -> actions.startVoice(active, mode, route) },
-                onToggleMute = { actions.toggleVoiceMute(host) },
-                onCycleRoute = { actions.cycleVoiceRoute(host) },
-                onHangup = { actions.hangupVoice(host) },
+                onToggleMute = { actions.toggleVoiceMute(voiceConnection) },
+                onCycleRoute = { actions.cycleVoiceRoute(voiceConnection) },
+                onHangup = { actions.hangupVoice(voiceConnection) },
             ),
             voiceForSession = { id -> voices.values.firstOrNull { it.sessionId == id } })
     }

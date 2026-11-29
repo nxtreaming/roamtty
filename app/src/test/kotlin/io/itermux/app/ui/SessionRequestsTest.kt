@@ -1,6 +1,7 @@
 package io.itermux.app.ui
 
 import io.itermux.app.data.Host
+import io.itermux.app.data.sessionLogin
 import io.itermux.app.session.AgentLaunch
 import io.itermux.app.session.CodingAgent
 import io.itermux.app.session.StartDirectory

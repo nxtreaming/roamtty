@@ -58,6 +58,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.DrawerState
 import io.itermux.app.data.Host
+import io.itermux.app.data.hasSameLoginAs
 
 /**
  * The app's one screen: it collects the hosts, sessions and desktops ([ScreenData]), keeps where the user is in a
@@ -149,7 +150,7 @@ fun ItermuxScreen(
             return@MaterialTheme
         }
         // A session's host is offline when nothing connects to it and its last probe found it down.
-        fun sessionHostOffline(session: TerminalConnection) = data.hosts.firstOrNull { it.id == session.host.id }
+        fun sessionHostOffline(session: TerminalConnection) = data.hosts.firstOrNull { it.hasSameLoginAs(session.host) }
             ?.let { !actions.hostConnected(it) && hostReachability.statusOf(it) == HostReachability.Offline } == true
         val sessionGroups = rememberSessionGroups(sessionsMatching(data.sessionsNewestFirst, state.search), ::sessionHostOffline)
         val sessionFilter = rememberSaveable { mutableStateOf<String?>(null) }
@@ -268,6 +269,6 @@ private fun ColumnScope.HostRoute(host: Host?, state: ScreenState, actions: Scre
     sessions: List<TerminalConnection>) {
     if (host != null) key(host.id) {
         HostPage(host, state, actions, lists.reachability.statusOf(host),
-            connected = sessions.any { it.host.id == host.id && actions.connected(it) })
+            connected = sessions.any { it.sourceConfirmed && it.host.hasSameLoginAs(host) && actions.connected(it) })
     } else LaunchedEffect(Unit) { state.page = AppPage.HOME }
 }

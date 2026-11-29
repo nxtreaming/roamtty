@@ -72,6 +72,8 @@ internal class ScreenState(
     var launchRequest by mutableStateOf<LaunchRequest?>(null)
     /** A host just saved for a new session, waiting for the host list to carry it: its id, and the agent it starts. */
     var savedForSession by mutableStateOf<Pair<String, CodingAgent?>?>(null)
+    /** The candidate login presented for a legacy card with no confirmed SSH source. */
+    var confirmSourceRequest by mutableStateOf<ConnectRequest?>(null)
     /** A login waiting for a secret to be typed. */
     var connectRequest by mutableStateOf<ConnectRequest?>(null)
     var terminatePrompt by mutableStateOf<PendingPrompt?>(null)

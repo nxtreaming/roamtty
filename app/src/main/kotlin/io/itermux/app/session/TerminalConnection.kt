@@ -73,6 +73,10 @@ class TerminalConnection(
     /** Active `ANTIGRAVITY_MIC` endpoint for this host while a voice channel is open, or null. */
     private val antigravityMic: () -> String? = { null },
 ) : TerminalOutput(), TerminalSession {
+    /** Legacy cards carry a candidate SSH login until the user confirms its address and account. */
+    var sourceConfirmed: Boolean = true
+        internal set
+
     val pending = MutableStateFlow<PendingPrompt?>(null)
     val inputWarning = MutableStateFlow<String?>(null)
     val revision = MutableStateFlow(0L)

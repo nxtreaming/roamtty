@@ -1,5 +1,8 @@
 package io.itermux.app.ui
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -14,6 +17,7 @@ import io.itermux.app.session.SessionService
 import io.itermux.app.session.StartDirectory
 import io.itermux.app.session.TerminalConnection
 import io.itermux.app.tr
+import io.itermux.app.trf
 import io.itermux.ssh.Phase
 import io.itermux.ssh.SessionMode
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +49,15 @@ internal fun ScreenDialogs(app: ItermuxApp, service: SessionService?, state: Scr
                 state.deleteHost = null
             }
         }
+    }
+    state.confirmSourceRequest?.let { request ->
+        val dismiss = { state.confirmSourceRequest = null }
+        val login = request.host.username + "@" + request.host.target().endpoint
+        AlertDialog(onDismissRequest = dismiss, title = { Text(tr("确认会话的 SSH 登录目标")) },
+            text = { Text(trf("旧版未记录这张会话卡的登录目标。使用 %s？", login)) },
+            confirmButton = { TextButton(onClick = { actions.confirmSource(request) }) {
+                Text(if (request.terminateSessionId == null) tr("确认并连接") else tr("确认并终止远端会话"))
+            } }, dismissButton = { TextButton(onClick = dismiss) { Text(tr("取消")) } })
     }
     state.connectRequest?.let { request ->
         CredentialsDialog(request, { state.connectRequest = null }) { password, phrase -> actions.continueWith(request, password, phrase) }

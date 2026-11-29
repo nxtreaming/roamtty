@@ -810,7 +810,7 @@ class VoiceConnectionRegistryTest {
         assertNotNull(registry["host-1"])
 
         // Starting a call on host-2 must hang up host-1 so two calls never fight over Android audio.
-        val conn2 = registry.start(testHost("host-2"), "s-2", "", "", VoiceMode.LIVE, AudioRoute.BLUETOOTH) { _, _ ->
+        val conn2 = registry.start(testHost("host-2").copy(address = "127.0.0.2"), "s-2", "", "", VoiceMode.LIVE, AudioRoute.BLUETOOTH) { _, _ ->
             ready2.countDown()
             VoiceReadyOutcome.INJECTED
         }

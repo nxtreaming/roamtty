@@ -13,6 +13,9 @@ import androidx.core.graphics.scale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import io.itermux.app.data.Host
+import org.json.JSONArray
+import java.security.MessageDigest
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -36,19 +39,25 @@ internal object DesktopThumbnails {
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "desktop-thumbs").apply { isDaemon = true } }
 
     private fun dir(context: Context) = File(context.filesDir, "desktop-thumbs")
-    private fun file(context: Context, hostId: String) = File(dir(context), "${hostId.filter { it.isLetterOrDigit() || it == '-' }}.jpg")
+    private fun prefix(hostId: String) = hostId.filter { it.isLetterOrDigit() || it == '-' } + ".jpg"
+    private fun file(context: Context, host: Host): File {
+        val login = JSONArray(listOf(host.address, host.port, host.username, host.auth)).toString()
+        val digest = MessageDigest.getInstance("SHA-256").digest(login.toByteArray()).joinToString("") { "%02x".format(it) }
+        return File(dir(context), "${prefix(host.id)}.$digest.jpg")
+    }
     private fun generation(hostId: String) = generations.getOrPut(hostId) { AtomicLong(0) }
     private fun lockFor(hostId: String) = writers.getOrPut(hostId) { Any() }
 
-    fun load(context: Context, hostId: String): Bitmap? =
-        file(context, hostId).takeIf { it.isFile }?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
+    fun load(context: Context, host: Host): Bitmap? =
+        file(context, host).takeIf { it.isFile }?.let { runCatching { BitmapFactory.decodeFile(it.path) }.getOrNull() }
 
-    fun save(context: Context, hostId: String, bitmap: Bitmap, expectedGeneration: Long? = null) {
+    fun save(context: Context, host: Host, bitmap: Bitmap, expectedGeneration: Long? = null) {
+        val hostId = host.id
         val gen = generation(hostId)
         if (expectedGeneration != null && gen.get() != expectedGeneration) return
         synchronized(lockFor(hostId)) {
             if (expectedGeneration != null && gen.get() != expectedGeneration) return
-            val target = file(context, hostId)
+            val target = file(context, host)
             target.parentFile?.mkdirs()
             val temp = File(target.parentFile, "${target.name}.${Thread.currentThread().name}.${System.nanoTime()}.tmp")
             runCatching {
@@ -70,7 +79,7 @@ internal object DesktopThumbnails {
         generation(hostId).incrementAndGet()
         synchronized(lockFor(hostId)) {
             // The picture and any temp file a save left behind (`<name>.<thread>.<nanos>.tmp`).
-            val name = file(context, hostId).name
+            val name = prefix(hostId)
             dir(context).listFiles()?.filter { it.name == name || it.name.startsWith("$name.") }?.forEach { it.delete() }
         }
         mutableVersions.value = mutableVersions.value + (hostId to System.currentTimeMillis())
@@ -87,12 +96,12 @@ internal object DesktopThumbnails {
         }.onFailure { done(null) }
     }
 
-    /** [capture], then saved off the main thread as [hostId]'s picture. */
-    fun captureAndSave(context: Context, hostId: String, view: SurfaceView, videoWidth: Int, videoHeight: Int) {
+    /** [capture], then saved off the main thread as [host]'s picture. */
+    fun captureAndSave(context: Context, host: Host, view: SurfaceView, videoWidth: Int, videoHeight: Int) {
         val app = context.applicationContext
-        val expected = generation(hostId).get()
+        val expected = generation(host.id).get()
         capture(view, videoWidth, videoHeight) { bitmap ->
-            if (bitmap != null) io.execute { save(app, hostId, bitmap, expectedGeneration = expected) }
+            if (bitmap != null) io.execute { save(app, host, bitmap, expectedGeneration = expected) }
         }
     }
 

@@ -138,13 +138,13 @@ private fun DesktopPicture(connection: DesktopConnection, video: Pair<Int, Int>,
         if (video.first <= 0) return@LaunchedEffect
         delay(1500)
         while (true) {
-            DesktopThumbnails.captureAndSave(context, connection.host.id, view, video.first, video.second)
+            DesktopThumbnails.captureAndSave(context, connection.host, view, video.first, video.second)
             delay(10_000)
         }
     }
     DisposableEffect(surfaceView) {
         onDispose {
-            surfaceView?.let { DesktopThumbnails.captureAndSave(context, connection.host.id, it, video.first, video.second) }
+            surfaceView?.let { DesktopThumbnails.captureAndSave(context, connection.host, it, video.first, video.second) }
         }
     }
     AndroidView(factory = { ctx ->

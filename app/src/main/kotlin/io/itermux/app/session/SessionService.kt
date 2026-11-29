@@ -20,8 +20,10 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.itermux.app.*
 import io.itermux.app.data.Host
+import io.itermux.app.data.hasSameLoginAs
 import io.itermux.app.data.installedPlugins
 import io.itermux.app.data.prefersMosh
+import io.itermux.app.data.sessionLogin
 import io.itermux.app.desktop.DesktopConnection
 import io.itermux.app.desktop.DesktopRegistry
 import io.itermux.app.voice.VoiceConnection
@@ -35,6 +37,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
@@ -80,8 +83,8 @@ class SessionService : Service() {
         VoiceRegistry(
             app = app,
             scope = scope,
-            tmuxSessionsForHost = { hostId ->
-                mutableSessions.value.filter { it.host.id == hostId && it.mode == SessionMode.TMUX && it.state.value.active }
+            tmuxSessionsForHost = { host ->
+                mutableSessions.value.filter { it.host.hasSameLoginAs(host) && it.mode == SessionMode.TMUX && it.state.value.active }
                     .map { it.remoteSessionName }
             },
             onChange = { scope.launch { watchVoices() } },
@@ -104,14 +107,17 @@ class SessionService : Service() {
         app.appSettings().registerOnSharedPreferenceChangeListener(settingListener)
         restoration = scope.launch {
             val usedNumbers = mutableMapOf<String, MutableSet<Int>>()
+            // Read Room before the journal: an editor records a legacy card's source before saving its new target.
+            val hosts = app.database.hosts().observe().first().associateBy { it.id }
             mutableSessions.value = journal.read().mapNotNull { entry ->
-                app.database.hosts().find(entry.hostId)?.let { host ->
+                hosts[entry.hostId]?.let { saved ->
+                    val host = entry.restoreHost(saved)
                     val used = usedNumbers.getOrPut(host.id) { mutableSetOf() }
                     val number = entry.sessionNumber.takeIf { it > 0 && it !in used } ?: nextSessionNumber(used)
                     used.add(number)
                     newConnection(host, entry.mode, credentials = null, id = entry.id, title = entry.title,
                         sessionNumber = number, remoteSessionName = entry.remoteSessionName, external = entry.external,
-                        lastAgentStatus = entry.agentStatus, name = entry.name)
+                        lastAgentStatus = entry.agentStatus, name = entry.name).also { it.sourceConfirmed = entry.sourceConfirmed }
                 }
             }
             saveSessions()
@@ -134,6 +140,15 @@ class SessionService : Service() {
     suspend fun awaitRestoration() { restoration.join() }
     private fun saveSessions() = journal.save(mutableSessions.value)
     private fun find(id: String) = mutableSessions.value.find { it.id == id }
+    /** Confirms the exact address and account displayed for an older card, before it can send any SSH command. */
+    fun confirmSource(id: String, target: Host): Boolean {
+        val card = find(id) ?: return false
+        if (!card.host.hasSameLoginAs(target)) return false
+        card.sourceConfirmed = true
+        saveSessions()
+        return true
+    }
+
     private fun remove(id: String) = mutableSessions.update { list -> list.filterNot { it.id == id } }
 
     /**
@@ -155,7 +170,7 @@ class SessionService : Service() {
         onDesktopDetected = { updateDesktop(host, it) },
         lastAgentStatus = lastAgentStatus,
         onAgentReport = ::saveSessions,
-        antigravityMic = { voices.activeMicEndpoint(host.id) },
+        antigravityMic = { voices.activeMicEndpoint(host) },
     )
     /**
      * Opens a new local entry. TMUX mode allocates a fresh remote session name, unless [attach] names a tmux session
@@ -348,13 +363,14 @@ class SessionService : Service() {
     suspend fun reconnect(id: String, credentials: Credentials): TerminalConnection {
         awaitRestoration()
         val existing = find(id) ?: error(tr("会话不存在"))
+        check(existing.sourceConfirmed) { tr("请先确认此会话的 SSH 登录目标。") }
         stateWatchers.remove(id)?.cancel()
         existing.disconnect()
         // Plugins may have been installed since this entry was created; keep the entry's mode.
         val current = app.database.hosts().find(existing.host.id) ?: existing.host
         val replacement = newConnection(existing.host, existing.mode, credentials, existing.id, existing.title.value,
             existing.sessionNumber, existing.remoteSessionName, existing.external, existing.lastAgentStatus.value,
-            preferMosh = current.prefersMosh, name = existing.name.value)
+            preferMosh = existing.host.sessionLogin(current).prefersMosh, name = existing.name.value)
         mutableSessions.value = mutableSessions.value.map { if (it.id == id) replacement else it }
         track(replacement)
         return replacement
@@ -420,6 +436,7 @@ class SessionService : Service() {
     suspend fun terminate(id: String, credentials: Credentials, interaction: suspend (Prompt) -> List<String>?): String? {
         val existing = find(id) ?: return null
         check(!existing.state.value.active)
+        if (!existing.sourceConfirmed) return tr("请先确认此会话的 SSH 登录目标。")
         return endRemoteSession(existing, credentials, interaction).also { if (it == null) forget(id) }
     }
     /**
@@ -430,6 +447,7 @@ class SessionService : Service() {
         val existing = find(id) ?: return null
         forget(id)
         if (existing.mode != SessionMode.TMUX || existing.external) return null
+        if (!existing.sourceConfirmed) return tr("请先确认此会话的 SSH 登录目标。")
         return endRemoteSession(existing, credentials) { null }
     }
     /** Ends [existing]'s remote tmux session over a separate login: null once it ended, else why it may still run. */

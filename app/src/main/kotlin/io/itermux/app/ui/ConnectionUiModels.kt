@@ -119,7 +119,3 @@ internal fun phaseLabel(phase: Phase) = when (phase) {
 
 /** The server [Host] reaches: sessions keep the copy they were opened with, so an edited host's old endpoint differs. */
 internal val Host.endpointKey get() = Triple(id, address, port)
-
-/** A terminal may reuse updated secrets only for the same saved host, SSH endpoint, user and authentication method. */
-internal fun Host.sessionLogin(saved: Host?): Host =
-    saved?.takeIf { it.endpointKey == endpointKey && it.username == username && it.auth == auth } ?: this
