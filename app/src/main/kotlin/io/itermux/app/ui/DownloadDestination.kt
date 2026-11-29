@@ -37,15 +37,21 @@ internal fun rememberDownloadDirectory(): DownloadDirectory {
     return directory
 }
 
-private fun initialDirectory(directory: DownloadDirectory): Uri = directory.uri
-    ?: DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")
+private fun initialDirectory(directory: DownloadDirectory): Uri {
+    val tree = directory.uri
+    if (tree != null && DocumentsContract.isTreeUri(tree)) {
+        // The tree grants access. System pickers navigate to its directory's document URI.
+        tree.authority?.let { return DocumentsContract.buildDocumentUri(it, DocumentsContract.getTreeDocumentId(tree)) }
+    }
+    return DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")
+}
 
 internal class DownloadActions(val busy: Boolean, val directoryLabel: String, val changeDirectory: () -> Unit,
     val start: (files: List<DownloadItem>, saveAs: Boolean) -> Unit)
 
 /** Picks a new default download directory; the pending result survives rotation like the download request. */
 @Composable
-private fun rememberDownloadDirectoryChooser(directory: DownloadDirectory, onSaved: (Boolean) -> Unit): () -> Unit {
+private fun rememberDownloadDirectoryChooser(directory: DownloadDirectory, onSaved: (Boolean) -> Unit): (() -> Unit)? {
     var pickedUri by rememberSaveable { mutableStateOf<String?>(null) }
     val saved by rememberUpdatedState(onSaved)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -56,6 +62,8 @@ private fun rememberDownloadDirectoryChooser(directory: DownloadDirectory, onSav
         saved(directory.save(uri))
         pickedUri = null
     }
+    if (pickedUri != null) return null
+    // A click captured by the previous composition can arrive just after the result.
     return { if (pickedUri == null) picker.launch(initialDirectory(directory)) }
 }
 
@@ -140,8 +148,8 @@ internal fun rememberDownloadActions(session: TerminalConnection): DownloadActio
             }
         }
     }
-    return DownloadActions(mode != null, directory.label, { if (mode == null) changeDirectory() }) { files, saveAs ->
-        if (mode == null && files.isNotEmpty() && canStart()) {
+    return DownloadActions(mode != null || changeDirectory == null, directory.label, { if (mode == null) changeDirectory?.invoke() }) { files, saveAs ->
+        if (mode == null && changeDirectory != null && files.isNotEmpty() && canStart()) {
             transfer.pendingDownloads = files.toList()
             transfer.selectedDownloads = files.toList()
             savedPaths = ArrayList(files.map { it.path })
@@ -163,7 +171,7 @@ internal fun DownloadDirectorySetting() {
         GroupedDivider()
         GroupedRow(tr(if (directory.hasSelection) "更换下载目录" else "选择下载目录"),
             Modifier.testTag("settings-download-change"), titleColor = MaterialTheme.colorScheme.primary,
-            onClick = chooseDirectory)
+            enabled = chooseDirectory != null, onClick = { chooseDirectory?.invoke() })
     }
     if (error) Text(tr("无法保存此目录的访问权限，请选择其他目录或使用另存为。"), color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = Spacing.Page))

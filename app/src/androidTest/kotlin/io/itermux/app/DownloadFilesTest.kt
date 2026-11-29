@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.DocumentsContract
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
@@ -233,21 +232,21 @@ class DownloadFilesTest {
         val previousFlags = automation.serviceInfo.flags
         automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
         val tree = AtomicReference<Uri?>()
-        val initial = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")
+        val folder = DownloadPickerFolder(automation)
+        val confirmation = DownloadPickerConfirmation(automation.documentPickerPackages())
         compose.setContent {
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree.set(it) }
-            Button(onClick = { picker.launch(initial) }, modifier = Modifier.testTag("choose-tree")) { Text("Choose folder") }
+            Button(onClick = { picker.launch(folder.document) }, modifier = Modifier.testTag("choose-tree")) { Text("Choose folder") }
         }
-        val created = mutableListOf<Uri>()
         try {
             compose.onNodeWithTag("choose-tree").performClick()
             val deadline = SystemClock.uptimeMillis() + 15_000
             while (tree.get() == null && SystemClock.uptimeMillis() < deadline) {
-                automation.rootInActiveWindow?.findAccessibilityNodeInfosByViewId("android:id/button1")
-                    ?.firstOrNull { it.isClickable && it.isEnabled }?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                confirmation.confirm(automation.rootInActiveWindow)
                 SystemClock.sleep(100)
             }
             val destination = requireNotNull(tree.get()) { "System folder picker did not return a tree" }
+            assertEquals(DocumentsContract.getDocumentId(folder.document), DocumentsContract.getTreeDocumentId(destination))
             withSession { session ->
                 val prefix = "batch-${UUID.randomUUID()}"
                 val good = "phone-a/$prefix-report.pdf"
@@ -274,7 +273,6 @@ class DownloadFilesTest {
                         if (!cursor.getString(1).startsWith(prefix)) continue
                         names += cursor.getString(1)
                         val uri = DocumentsContract.buildDocumentUriUsingTree(isolatedTree, cursor.getString(0))
-                        created += uri
                         contents += resolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
                     }
                 }
@@ -287,7 +285,7 @@ class DownloadFilesTest {
                     .map { requireNotNull(it.localPath).substringAfterLast('/') }.toSet())
             }
         } finally {
-            created.forEach { DocumentsContract.deleteDocument(resolver, it) }
+            folder.close()
             automation.serviceInfo = automation.serviceInfo.apply { flags = previousFlags }
         }
     }
