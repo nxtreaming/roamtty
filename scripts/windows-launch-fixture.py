@@ -52,14 +52,13 @@ class Server(paramiko.ServerInterface):
                     channel.sendall(b"The system cannot find the path specified.\r\n")
                     channel.send_exit_status(1)
                     return
-                self.listings += 1
-                if self.username == "retry" and self.listings == 1:
-                    channel.send_exit_status(3)
-                    return
-                if self.username == "failed":
-                    channel.send_exit_status(3)
-                    return
                 script = base64.b64decode(text.split("-EncodedCommand ", 1)[1]).decode("utf-16le")
+                # Opening the page also probes plugins and the desktop using PowerShell.
+                if "Get-ChildItem -LiteralPath . -Directory" in script:
+                    self.listings += 1
+                    if self.username == "failed" or (self.username == "retry" and self.listings == 1):
+                        channel.send_exit_status(3)
+                        return
                 setup = f"New-PSDrive -Name C -PSProvider FileSystem -Root {ps_literal(root.name)} | Out-Null; "
                 setup += "Set-Variable -Name HOME -Value 'C:/Users/测试' -Force; "
                 is_metrics = self.username.startswith("metrics")

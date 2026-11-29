@@ -294,7 +294,8 @@ class DownloadDestinationTest {
             acceptPicker("alternate")
             compose.waitUntil(10_000) { DownloadDirectory(context).uri != original }
             val changed = requireNotNull(DownloadDirectory(context).uri)
-            compose.onNodeWithTag("download-destination").assert(hasText("$folderName/alternate", substring = true))
+            val newDestination = hasTestTag("download-destination") and hasText("$folderName/alternate", substring = true)
+            compose.waitUntil(10_000) { compose.onAllNodes(newDestination).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("download-confirm").performClick()
             completed(session, 1) // No picker: the new default is used directly.
             assertEquals(files.first().name, contents(changed)[files.first().name])

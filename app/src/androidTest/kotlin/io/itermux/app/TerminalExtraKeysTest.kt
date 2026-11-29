@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Build
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -153,9 +154,16 @@ class TerminalExtraKeysTest {
                     bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                 }
             }
-            if (emulator) shell("input text c") else commitText("c")
+            // Gboard may consume the shell tool's virtual keyboard events before the Activity receives them.
+            // Exercise the focused Activity's hardware path here, then the IME's commitText path separately.
+            fun hardwareKey(code: Int) = compose.activityRule.scenario.onActivity { activity ->
+                assertTrue(terminal(activity.window.decorView)?.hasFocus() == true)
+                activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+            }
+            hardwareKey(KeyEvent.KEYCODE_C)
             outputContains("KEY_03")
-            if (emulator) shell("input text d") else commitText("d")
+            hardwareKey(KeyEvent.KEYCODE_D)
             outputContains("KEY_64")
 
             shortcut("pet-ctrl")

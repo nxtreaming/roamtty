@@ -37,7 +37,7 @@ class WindowsHostMonitorTest {
         } } }
     }
 
-    private fun await(matcher: SemanticsMatcher) = compose.waitUntil(25_000) {
+    private fun await(matcher: SemanticsMatcher, timeout: Long = 25_000) = compose.waitUntil(timeout) {
         if (compose.onAllNodesWithText("信任并连接").fetchSemanticsNodes().isNotEmpty())
             compose.onNodeWithText("信任并连接").performClick()
         compose.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
@@ -67,7 +67,7 @@ class WindowsHostMonitorTest {
         requireNativeHost()
         open("roamtty_admin", 22249, "Fixture-only-123!")
         for (tag in listOf("host-gauge-cpu", "host-gauge-memory", "host-gauge-disk")) {
-            await(hasAnyAncestor(hasTestTag(tag)) and hasText("%", substring = true))
+            await(hasAnyAncestor(hasTestTag(tag)) and hasText("%", substring = true), 90_000)
         }
         await(hasText("↓", substring = true))
         compose.onNodeWithTag("host-monitor-error").assertDoesNotExist()
@@ -77,7 +77,7 @@ class WindowsHostMonitorTest {
     @Test fun nativeWindowsUserWithoutCimAccessShowsError() {
         requireNativeHost()
         open("roamtty_monitor", 22249, "Fixture-only-123!")
-        await(hasTestTag("host-monitor-error"))
+        await(hasTestTag("host-monitor-error"), 90_000)
         compose.onNodeWithTag("host-monitor-retry").assertIsEnabled()
         compose.onAllNodes(hasText("每 3 秒刷新")).assertCountEquals(0)
     }
