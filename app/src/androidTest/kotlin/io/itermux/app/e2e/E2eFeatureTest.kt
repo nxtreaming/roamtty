@@ -930,7 +930,15 @@ class E2eFeatureTest {
         assertEquals(Phase.CONNECTED, session.state.value.phase)
         E2e.prepareActivity(compose)
         compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
-        E2e.waitTag(compose, "terminal")
+        // Wait for the rotated terminal that will receive the keystrokes. A global Compose-idle
+        // barrier can stall across Activity recreation even when the native terminal is ready.
+        compose.waitUntil(8_000) {
+            val terminal = E2e.terminalView(compose)
+            compose.runOnUiThread {
+                terminal?.isShown == true &&
+                    terminal.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+            }
+        }
         E2e.run(compose, "echo PORT_$((8*9))")
         E2e.waitOutput(compose, session, "PORT_72")
     }
