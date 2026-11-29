@@ -15,15 +15,15 @@ import kotlinx.coroutines.withContext
 internal class DownloadDirectory(context: Context) {
     internal val preferences = context.applicationContext.getSharedPreferences("download-settings", Context.MODE_PRIVATE)
     private val resolver = context.applicationContext.contentResolver
-    var uri by mutableStateOf(readUri())
+    // File writes must see a selection committed by another screen before its UI listener runs.
+    val uri: Uri? get() = preferences.getString("tree", null)?.let(Uri::parse)
+    var hasSelection by mutableStateOf(uri != null)
         private set
     var label by mutableStateOf(preferences.getString("label", "").orEmpty())
         private set
 
-    private fun readUri() = preferences.getString("tree", null)?.let(Uri::parse)
-
     fun refresh() {
-        uri = readUri()
+        hasSelection = uri != null
         label = preferences.getString("label", "").orEmpty()
     }
 

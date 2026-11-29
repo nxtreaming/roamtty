@@ -88,7 +88,7 @@ internal fun rememberDownloadActions(session: TerminalConnection): DownloadActio
             pickerOpen = false
         }
     }
-    val singlePicker = rememberLauncherForActivityResult(CreateDownloadDocument(initialDirectory(directory)), ::onPicked)
+    val singlePicker = rememberLauncherForActivityResult(CreateDownloadDocument { initialDirectory(directory) }, ::onPicked)
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), ::onPicked)
     val changeDirectory = rememberDownloadDirectoryChooser(directory) { saved ->
         if (!saved) message("无法保存此目录的访问权限，请选择其他目录或使用另存为。")
@@ -161,7 +161,7 @@ internal fun DownloadDirectorySetting() {
             leading = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp)) })
         GroupedDivider()
-        GroupedRow(tr(if (directory.uri == null) "选择下载目录" else "更换下载目录"),
+        GroupedRow(tr(if (directory.hasSelection) "更换下载目录" else "选择下载目录"),
             Modifier.testTag("settings-download-change"), titleColor = MaterialTheme.colorScheme.primary,
             onClick = chooseDirectory)
     }

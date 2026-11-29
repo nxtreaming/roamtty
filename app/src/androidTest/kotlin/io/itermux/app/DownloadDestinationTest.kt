@@ -259,11 +259,14 @@ class DownloadDestinationTest {
             compose.onNodeWithTag("settings-download-change").performClick()
             acceptPicker(folderName)
             compose.waitUntil(10_000) { DownloadDirectory(context).uri != null }
-            val original = requireNotNull(DownloadDirectory(context).uri)
+            // Another visible screen can still be awaiting its SharedPreferences callback.
+            val alreadyOpen = DownloadDirectory(context)
+            val original = requireNotNull(alreadyOpen.uri)
             compose.onNodeWithTag("settings-download-change").performClick()
             acceptPicker("alternate")
             compose.waitUntil(10_000) { DownloadDirectory(context).uri != original }
             val changed = requireNotNull(DownloadDirectory(context).uri)
+            assertEquals("A download started before its UI refresh must use the new directory", changed, alreadyOpen.uri)
             compose.onNodeWithTag("default-download").performClick()
             completed(session, 1)
             assertEquals(files.first().name, contents(changed)[files.first().name])
