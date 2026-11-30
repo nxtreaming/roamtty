@@ -46,6 +46,12 @@ internal val CodingAgent.iconRes: Int get() = when (this) {
     CodingAgent.AGY -> R.drawable.ic_agent_agy
 }
 
+/** The agent's full-colour mark for its tile when it differs from a single-tint glyph; null for tinted glyphs. */
+internal val CodingAgent.colorIconRes: Int? get() = when (this) {
+    CodingAgent.AGY -> R.drawable.ic_agent_agy_color
+    else -> null
+}
+
 /**
  * An agent's mark on a tile in its own colours; with [state], a dot in the corner shows what it is doing, so a list of
  * sessions tells at a glance which agent is busy and which waits for an answer.
@@ -53,12 +59,22 @@ internal val CodingAgent.iconRes: Int get() = when (this) {
 @Composable
 internal fun AgentIcon(agent: CodingAgent, size: Dp, state: AgentStatus.State? = null) {
     val brand = agent.brand()
-    val icon = agent.iconRes
+    val colorIcon = agent.colorIconRes
+    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val container = if (colorIcon != null) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = if (light) 0.06f else 0.10f)
+    } else {
+        brand.copy(alpha = if (light) 0.12f else 0.18f)
+    }
     Box(Modifier.size(size).testTag("agent-icon-${agent.command}")) {
-        Surface(color = brand.copy(alpha = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) 0.12f else 0.18f),
-            shape = RoundedCornerShape(size * 0.28f), modifier = Modifier.fillMaxSize()) {
+        Surface(color = container, shape = RoundedCornerShape(size * 0.28f), modifier = Modifier.fillMaxSize()) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(painterResource(icon), contentDescription = agent.label, tint = brand, modifier = Modifier.size(size * 0.55f))
+                Icon(
+                    painterResource(colorIcon ?: agent.iconRes),
+                    contentDescription = agent.label,
+                    tint = if (colorIcon != null) Color.Unspecified else brand,
+                    modifier = Modifier.size(size * if (colorIcon != null) 0.62f else 0.55f),
+                )
             }
         }
         if (state != null) Box(Modifier.align(Alignment.BottomEnd).size(size * 0.34f).clip(CircleShape)
