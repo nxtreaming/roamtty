@@ -5,7 +5,18 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +27,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -43,10 +56,10 @@ import io.itermux.app.tr
 import io.itermux.app.trf
 import io.itermux.ssh.RemoteDirectory
 import io.itermux.ssh.formatRemoteMtime
-import io.itermux.ssh.formatRemoteSize
 import io.itermux.ssh.joinRemotePath
 import io.itermux.ssh.parentRemotePath
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 internal enum class FileAction { FILES, UPLOAD, SELECT_IMAGE }
 
@@ -118,58 +131,95 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
     // Everything already in the prompt needs no dialog, only a short confirmation; a cancel closes quietly.
     val allInserted = status.images.size == status.imageTotal && status.images.all { it.outcome == ImageOutcome.INSERTED }
     val quiet = imagesFinished && (status.cancelled || allInserted)
-    // The keyboard owns the bottom of the screen, so confirmations drop in from the top.
-    var topNotice by remember { mutableStateOf<String?>(null) }
-    var dismissTransferAfterNotice by remember { mutableStateOf(false) }
+    // The keyboard owns the bottom of the screen, so image insert confirmation drops in from the top.
+    var insertedNotice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(quiet) {
         if (!quiet) return@LaunchedEffect
-        if (!status.cancelled) topNotice = trf("已插入 %d 张图片", status.imageTotal)
-        dismissTransferAfterNotice = false
+        if (!status.cancelled) insertedNotice = trf("已插入 %d 张图片", status.imageTotal)
         transfer.dismiss()
     }
+    insertedNotice?.let { TopNotice(it) { insertedNotice = null } }
 
-    // Non-blocking terminal file transfer lifecycle: progress floats quietly; success shows a top notice; failures open details.
-    LaunchedEffect(status.running) { if (status.running) dismissTransferAfterNotice = false }
-    val fileTransferFinished = status.imageTotal == 0 && !status.running && status.result != null
-    LaunchedEffect(fileTransferFinished, status.succeeded, status.cancelled, status.result) {
-        if (!fileTransferFinished) return@LaunchedEffect
-        when {
-            status.cancelled -> {
-                topNotice = tr("传输已取消")
-                dismissTransferAfterNotice = true
-            }
-            status.succeeded == true && !transfer.statusDialogOpen -> {
-                topNotice = transferCompletionMessage(status)
-                dismissTransferAfterNotice = true
-            }
-            status.succeeded == false -> {
-                transfer.statusDialogOpen = true
-            }
-        }
+    // Non-blocking terminal file transfer lifecycle:
+    // running -> compact top capsule; success/cancel -> morphs in place and fades quietly; failure -> opens details dialog.
+    val fileTransferFailed = status.imageTotal == 0 && !status.running && status.result != null &&
+        status.succeeded == false && !status.cancelled
+    LaunchedEffect(fileTransferFailed) {
+        if (fileTransferFailed) transfer.statusDialogOpen = true
     }
 
-    topNotice?.let { message ->
-        TopNotice(message) {
-            topNotice = null
-            if (dismissTransferAfterNotice) {
-                dismissTransferAfterNotice = false
-                transfer.dismiss()
-            }
-        }
-    }
-
+    val bannerState = rememberTransferBannerState(status, dialogOpen = transfer.statusDialogOpen)
     if (status.imageTotal > 0) {
         if (status.running || (imagesFinished && !quiet))
             ImageInsertDialog(status, onCancel = transfer::cancel, onDismiss = transfer::dismiss)
-    } else if (status.running && !transfer.statusDialogOpen) {
-        TerminalTransferPill(status) { transfer.statusDialogOpen = true }
     } else if (transfer.statusDialogOpen && (status.running || status.result != null)) {
         TransferStatusDialog(
             status = status,
-            onCancel = transfer::cancel,
+            onCancel = {
+                transfer.statusDialogOpen = false
+                transfer.cancel()
+            },
             onDismiss = transfer::dismiss,
             onBackground = { transfer.statusDialogOpen = false },
         )
+    } else if (bannerState != null) {
+        TerminalTransferTopCapsule(
+            state = bannerState,
+            onExpandDetails = { transfer.statusDialogOpen = true },
+            onAutoDismissed = {
+                if (!transfer.status.value.running) transfer.dismiss()
+            },
+        )
+    }
+}
+
+private enum class TransferBannerMode { RUNNING, DONE, CANCELLED }
+
+private data class TransferBannerState(
+    val mode: TransferBannerMode,
+    val isUpload: Boolean,
+    val title: String,
+    val fraction: Float?,
+    val percentLabel: String?,
+)
+
+@Composable
+private fun rememberTransferBannerState(status: TransferStatus, dialogOpen: Boolean): TransferBannerState? {
+    if (dialogOpen || status.imageTotal > 0) return null
+    return when {
+        status.running -> {
+            val fraction = transferProgressFraction(status)
+            val title = when {
+                status.downloads.size > 1 -> {
+                    val done = status.downloads.count { it.phase == DownloadPhase.COMPLETE || it.phase == DownloadPhase.FAILED }
+                    trf("正在下载 %d/%d", (done + 1).coerceAtMost(status.downloads.size), status.downloads.size)
+                }
+                status.downloads.size == 1 -> trf("下载 %s", status.downloads.single().name)
+                else -> status.name
+            }
+            TransferBannerState(
+                mode = TransferBannerMode.RUNNING,
+                isUpload = status.isUpload,
+                title = title,
+                fraction = fraction,
+                percentLabel = fraction?.let { "${(it * 100).toInt()}%" },
+            )
+        }
+        status.result != null && status.succeeded == true -> TransferBannerState(
+            mode = TransferBannerMode.DONE,
+            isUpload = status.isUpload,
+            title = transferCompletionMessage(status),
+            fraction = 1f,
+            percentLabel = null,
+        )
+        status.result != null && status.cancelled -> TransferBannerState(
+            mode = TransferBannerMode.CANCELLED,
+            isUpload = status.isUpload,
+            title = tr("已取消"),
+            fraction = null,
+            percentLabel = null,
+        )
+        else -> null
     }
 }
 
@@ -183,67 +233,168 @@ private fun transferCompletionMessage(status: TransferStatus): String {
     }
 }
 
-/** Compact non-blocking progress pill floating near the bottom of the terminal; tap to expand details or cancel. */
+/**
+ * Single compact capsule pinned cleanly below the status bar: shows live upload/download progress,
+ * then morphs in place to a crisp green check (or muted cancel) and fades out quietly without jumping.
+ */
 @Composable
-private fun TerminalTransferPill(status: TransferStatus, onClick: () -> Unit) {
+private fun TerminalTransferTopCapsule(
+    state: TransferBannerState,
+    onExpandDetails: () -> Unit,
+    onAutoDismissed: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
+    val successColor = StatusColors.success
     val density = LocalDensity.current
-    val bottomInset = WindowInsets.ime.union(WindowInsets.navigationBars).getBottom(density) + with(density) { 16.dp.roundToPx() }
-    val fraction = transferProgressFraction(status)
-    val title = when {
-        status.downloads.size > 1 -> {
-            val done = status.downloads.count { it.phase == DownloadPhase.COMPLETE || it.phase == DownloadPhase.FAILED }
-            trf("正在下载 %d/%d", (done + 1).coerceAtMost(status.downloads.size), status.downloads.size)
-        }
-        status.downloads.size == 1 -> trf("下载 %s", status.downloads.single().name)
-        else -> status.name
-    }
-    val meta = buildList {
-        if (fraction != null) add("${(fraction * 100).toInt()}%")
-        if (status.bytesPerSecond > 0) add("${formatRemoteSize(status.bytesPerSecond.toLong())}/s")
-    }.joinToString(" · ").ifEmpty { tr("正在传输…") }
+    val topOffset = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density) +
+        with(density) { 10.dp.roundToPx() }
+    val visible = remember { MutableTransitionState(false) }
+    var dismissArmed by remember { mutableStateOf(false) }
 
-    val position = remember(bottomInset) {
+    LaunchedEffect(state.mode, state.title) {
+        dismissArmed = false
+        visible.targetState = true
+        when (state.mode) {
+            TransferBannerMode.RUNNING -> Unit
+            TransferBannerMode.DONE -> {
+                delay(1_100)
+                dismissArmed = true
+                visible.targetState = false
+            }
+            TransferBannerMode.CANCELLED -> {
+                delay(750)
+                dismissArmed = true
+                visible.targetState = false
+            }
+        }
+    }
+    LaunchedEffect(dismissArmed, visible.isIdle, visible.currentState, visible.targetState) {
+        if (dismissArmed && visible.isIdle && !visible.currentState && !visible.targetState) {
+            onAutoDismissed()
+        }
+    }
+
+    val running = state.mode == TransferBannerMode.RUNNING
+    val done = state.mode == TransferBannerMode.DONE
+    val accent by animateColorAsState(
+        targetValue = when (state.mode) {
+            TransferBannerMode.RUNNING -> colors.primary
+            TransferBannerMode.DONE -> successColor
+            TransferBannerMode.CANCELLED -> colors.onSurfaceVariant
+        },
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "transfer-capsule-accent",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (done) successColor.copy(alpha = 0.36f) else colors.onSurface.copy(alpha = 0.10f),
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "transfer-capsule-border",
+    )
+    val smoothFraction by animateFloatAsState(
+        targetValue = (state.fraction ?: 0f).coerceIn(0f, 1f),
+        animationSpec = tween(140, easing = FastOutSlowInEasing),
+        label = "transfer-capsule-progress",
+    )
+
+    val position = remember(topOffset) {
         object : PopupPositionProvider {
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
                 popupContentSize: IntSize) = IntOffset(
                 x = ((windowSize.width - popupContentSize.width) / 2).coerceAtLeast(0),
-                y = (windowSize.height - bottomInset - popupContentSize.height).coerceAtLeast(0),
+                y = topOffset,
             )
         }
     }
+
+    val shape = RoundedCornerShape(20.dp)
     Popup(popupPositionProvider = position, properties = PopupProperties(focusable = false)) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = colors.surface.copy(alpha = 0.95f),
-            border = BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.09f)),
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .widthIn(min = 220.dp, max = 320.dp)
-                .padding(horizontal = 16.dp)
-                .clickable(role = Role.Button, onClick = onClick)
-                .testTag("terminal-transfer-pill"),
+        AnimatedVisibility(
+            visibleState = visible,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.95f),
+            exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                scaleOut(tween(160, easing = FastOutSlowInEasing), targetScale = 0.96f),
         ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        painterResource(if (status.isUpload) R.drawable.ic_upload else R.drawable.ic_download),
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(meta, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace,
-                        color = colors.primary, maxLines = 1)
-                }
-                Spacer(Modifier.height(7.dp))
-                val bar = Modifier.fillMaxWidth().height(4.dp)
-                if (fraction != null) {
-                    LinearProgressIndicator(progress = { fraction }, modifier = bar, strokeCap = StrokeCap.Round,
-                        gapSize = 0.dp, drawStopIndicator = {})
-                } else {
-                    LinearProgressIndicator(modifier = bar, strokeCap = StrokeCap.Round, gapSize = 0.dp)
+            Surface(
+                shape = shape,
+                color = colors.surfaceContainerHigh.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, borderColor),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .padding(horizontal = 44.dp)
+                    .widthIn(min = 148.dp, max = 280.dp)
+                    .clip(shape)
+                    .clickable(role = Role.Button) {
+                        if (running) {
+                            onExpandDetails()
+                        } else {
+                            dismissArmed = true
+                            visible.targetState = false
+                        }
+                    }
+                    .testTag("terminal-transfer-pill"),
+            ) {
+                Box {
+                    Row(
+                        Modifier.padding(start = 13.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val iconRes = when (state.mode) {
+                            TransferBannerMode.RUNNING -> if (state.isUpload) R.drawable.ic_upload else R.drawable.ic_download
+                            TransferBannerMode.DONE -> R.drawable.ic_check
+                            TransferBannerMode.CANCELLED -> R.drawable.ic_close
+                        }
+                        Icon(
+                            painterResource(iconRes),
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = state.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        AnimatedVisibility(
+                            visible = running && state.percentLabel != null,
+                            enter = fadeIn(tween(120)),
+                            exit = fadeOut(tween(120)),
+                        ) {
+                            Text(
+                                text = state.percentLabel.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontFamily = FontFamily.Monospace,
+                                color = colors.primary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = running,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(140)),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.5.dp),
+                    ) {
+                        if (state.fraction != null) {
+                            Box(Modifier.fillMaxSize()) {
+                                Box(Modifier.fillMaxSize().background(colors.onSurface.copy(alpha = 0.08f)))
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(smoothFraction).background(colors.primary))
+                            }
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxSize(),
+                                color = colors.primary,
+                                trackColor = Color.Transparent,
+                                strokeCap = StrokeCap.Butt,
+                                gapSize = 0.dp,
+                            )
+                        }
+                    }
                 }
             }
         }

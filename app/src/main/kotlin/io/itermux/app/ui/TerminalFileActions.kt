@@ -119,7 +119,7 @@ private fun DockFilesButton(
         } else if (wasRunning && isFileTransfer && status.succeeded == true) {
             wasRunning = false
             doneFlash = true
-            delay(1_500)
+            delay(1_100)
             doneFlash = false
         } else if (!running) {
             wasRunning = false
