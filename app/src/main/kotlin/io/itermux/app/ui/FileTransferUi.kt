@@ -61,7 +61,7 @@ import io.itermux.ssh.parentRemotePath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
-internal enum class FileAction { FILES, UPLOAD, SELECT_IMAGE }
+internal enum class FileAction { FILES, UPLOAD, SELECT_IMAGE, ATTACH_FILES }
 
 @Composable
 internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, onInsertPath: ((String) -> Unit)? = null,
@@ -87,9 +87,14 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
             if (!transfer.downloadDialog) session.openTerminalDownloads()
         }
     }
-    // Independent of OpenDocument upload: Photo Picker / gallery images only, several at once.
+    // Photo Picker for fast screenshot/gallery selection (normalized to PNG).
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_IMAGES)) { uris ->
-        if (uris.isNotEmpty() && !transfer.uploadSharedImages(context, session, uris))
+        if (uris.isNotEmpty() && !transfer.uploadSharedImages(context, session, uris, allImagesHint = true))
+            Toast.makeText(context, tr("已有传输进行中，请稍后再试"), Toast.LENGTH_SHORT).show()
+    }
+    // Document Picker for arbitrary attachment formats (PDF, logs, code, archives, audio/video, etc.).
+    val attachFilesPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty() && !transfer.uploadSharedImages(context, session, uris, allImagesHint = false))
             Toast.makeText(context, tr("已有传输进行中，请稍后再试"), Toast.LENGTH_SHORT).show()
     }
     LaunchedEffect(action) {
@@ -99,6 +104,10 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
             FileAction.SELECT_IMAGE -> {
                 onConsumed()
                 imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            FileAction.ATTACH_FILES -> {
+                onConsumed()
+                attachFilesPicker.launch(arrayOf("*/*"))
             }
             null -> Unit
         }
@@ -123,45 +132,48 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
         onInsertPath = onInsertPath,
     )
 
-    // Paths the prompt refused go into the editor as soon as the batch ends, so no image is lost.
-    val imagesFinished = status.imageTotal > 0 && !status.running && status.result != null
-    LaunchedEffect(imagesFinished, status.editorPaths) {
-        if (imagesFinished) transfer.takeEditorPaths().takeIf { it.isNotEmpty() }?.let { onInsertPath?.invoke(it.joinToString(" ")) }
+    // Paths the prompt refused go into the editor as soon as the batch ends, so no attachment is lost.
+    val attachmentsFinished = status.imageTotal > 0 && !status.running && status.result != null
+    LaunchedEffect(attachmentsFinished, status.editorPaths) {
+        if (attachmentsFinished) transfer.takeEditorPaths().takeIf { it.isNotEmpty() }?.let { onInsertPath?.invoke(it.joinToString(" ")) }
     }
-    // Everything already in the prompt needs no dialog, only a short confirmation; a cancel closes quietly.
-    val allInserted = status.images.size == status.imageTotal && status.images.all { it.outcome == ImageOutcome.INSERTED }
-    val quiet = imagesFinished && (status.cancelled || allInserted)
-    // The keyboard owns the bottom of the screen, so image insert confirmation drops in from the top.
-    var insertedNotice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(quiet) {
-        if (!quiet) return@LaunchedEffect
-        if (!status.cancelled) insertedNotice = trf("已插入 %d 张图片", status.imageTotal)
-        transfer.dismiss()
-    }
-    insertedNotice?.let { TopNotice(it) { insertedNotice = null } }
+    val allInserted = status.imageTotal > 0 && status.images.size == status.imageTotal &&
+        status.images.all { it.outcome == ImageOutcome.INSERTED }
 
-    // Non-blocking terminal file transfer lifecycle:
-    // running -> compact top capsule; success/cancel -> morphs in place and fades quietly; failure -> opens details dialog.
-    val fileTransferFailed = status.imageTotal == 0 && !status.running && status.result != null &&
-        status.succeeded == false && !status.cancelled
-    LaunchedEffect(fileTransferFailed) {
-        if (fileTransferFailed) transfer.statusDialogOpen = true
+    // Non-blocking terminal transfer & attachment lifecycle:
+    // running -> compact top capsule; success/cancel -> morphs in place and fades quietly;
+    // failure (or attachment refused into editor) -> opens details dialog.
+    val needsDetailsDialog = when {
+        status.imageTotal > 0 -> attachmentsFinished && !status.cancelled && !allInserted
+        else -> !status.running && status.result != null && status.succeeded == false && !status.cancelled
+    }
+    LaunchedEffect(needsDetailsDialog) {
+        if (needsDetailsDialog) transfer.statusDialogOpen = true
     }
 
     val bannerState = rememberTransferBannerState(status, dialogOpen = transfer.statusDialogOpen)
-    if (status.imageTotal > 0) {
-        if (status.running || (imagesFinished && !quiet))
-            ImageInsertDialog(status, onCancel = transfer::cancel, onDismiss = transfer::dismiss)
-    } else if (transfer.statusDialogOpen && (status.running || status.result != null)) {
-        TransferStatusDialog(
-            status = status,
-            onCancel = {
-                transfer.statusDialogOpen = false
-                transfer.cancel()
-            },
-            onDismiss = transfer::dismiss,
-            onBackground = { transfer.statusDialogOpen = false },
-        )
+    if (transfer.statusDialogOpen && (status.running || status.result != null)) {
+        if (status.imageTotal > 0) {
+            ImageInsertDialog(
+                status = status,
+                onCancel = {
+                    transfer.statusDialogOpen = false
+                    transfer.cancel()
+                },
+                onDismiss = transfer::dismiss,
+                onBackground = { transfer.statusDialogOpen = false },
+            )
+        } else {
+            TransferStatusDialog(
+                status = status,
+                onCancel = {
+                    transfer.statusDialogOpen = false
+                    transfer.cancel()
+                },
+                onDismiss = transfer::dismiss,
+                onBackground = { transfer.statusDialogOpen = false },
+            )
+        }
     } else if (bannerState != null) {
         TerminalTransferTopCapsule(
             state = bannerState,
@@ -177,7 +189,7 @@ private enum class TransferBannerMode { RUNNING, DONE, CANCELLED }
 
 private data class TransferBannerState(
     val mode: TransferBannerMode,
-    val isUpload: Boolean,
+    val runningIconRes: Int,
     val title: String,
     val fraction: Float?,
     val percentLabel: String?,
@@ -185,7 +197,54 @@ private data class TransferBannerState(
 
 @Composable
 private fun rememberTransferBannerState(status: TransferStatus, dialogOpen: Boolean): TransferBannerState? {
-    if (dialogOpen || status.imageTotal > 0) return null
+    if (dialogOpen) return null
+    if (status.imageTotal > 0) {
+        val allInserted = status.images.size == status.imageTotal && status.images.all { it.outcome == ImageOutcome.INSERTED }
+        return when {
+            status.running -> {
+                val fraction = transferProgressFraction(status)
+                val title = when {
+                    status.imageTotal > 1 -> {
+                        val step = (status.images.size + 1).coerceAtMost(status.imageTotal)
+                        trf(if (status.attachAllImages) "正在插入图片 %d/%d" else "正在插入附件 %d/%d", step, status.imageTotal)
+                    }
+                    status.fileName.isNotBlank() && !status.attachAllImages -> trf("插入 %s", status.fileName)
+                    else -> tr(if (status.attachAllImages) "正在插入图片" else "正在插入附件")
+                }
+                TransferBannerState(
+                    mode = TransferBannerMode.RUNNING,
+                    runningIconRes = R.drawable.ic_attach,
+                    title = title,
+                    fraction = fraction,
+                    percentLabel = fraction?.let { "${(it * 100).toInt()}%" },
+                )
+            }
+            status.result != null && allInserted -> {
+                val doneTitle = when {
+                    status.imageTotal == 1 && !status.attachAllImages && status.fileName.isNotBlank() ->
+                        trf("已插入 %s", status.fileName)
+                    status.attachAllImages -> trf("已插入 %d 张图片", status.imageTotal)
+                    else -> trf("已插入 %d 个附件", status.imageTotal)
+                }
+                TransferBannerState(
+                    mode = TransferBannerMode.DONE,
+                    runningIconRes = R.drawable.ic_attach,
+                    title = doneTitle,
+                    fraction = 1f,
+                    percentLabel = null,
+                )
+            }
+            status.result != null && status.cancelled -> TransferBannerState(
+                mode = TransferBannerMode.CANCELLED,
+                runningIconRes = R.drawable.ic_attach,
+                title = tr("已取消"),
+                fraction = null,
+                percentLabel = null,
+            )
+            else -> null
+        }
+    }
+    val transferIconRes = if (status.isUpload) R.drawable.ic_upload else R.drawable.ic_download
     return when {
         status.running -> {
             val fraction = transferProgressFraction(status)
@@ -199,7 +258,7 @@ private fun rememberTransferBannerState(status: TransferStatus, dialogOpen: Bool
             }
             TransferBannerState(
                 mode = TransferBannerMode.RUNNING,
-                isUpload = status.isUpload,
+                runningIconRes = transferIconRes,
                 title = title,
                 fraction = fraction,
                 percentLabel = fraction?.let { "${(it * 100).toInt()}%" },
@@ -207,14 +266,14 @@ private fun rememberTransferBannerState(status: TransferStatus, dialogOpen: Bool
         }
         status.result != null && status.succeeded == true -> TransferBannerState(
             mode = TransferBannerMode.DONE,
-            isUpload = status.isUpload,
+            runningIconRes = transferIconRes,
             title = transferCompletionMessage(status),
             fraction = 1f,
             percentLabel = null,
         )
         status.result != null && status.cancelled -> TransferBannerState(
             mode = TransferBannerMode.CANCELLED,
-            isUpload = status.isUpload,
+            runningIconRes = transferIconRes,
             title = tr("已取消"),
             fraction = null,
             percentLabel = null,
@@ -341,7 +400,7 @@ private fun TerminalTransferTopCapsule(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val iconRes = when (state.mode) {
-                            TransferBannerMode.RUNNING -> if (state.isUpload) R.drawable.ic_upload else R.drawable.ic_download
+                            TransferBannerMode.RUNNING -> state.runningIconRes
                             TransferBannerMode.DONE -> R.drawable.ic_check
                             TransferBannerMode.CANCELLED -> R.drawable.ic_close
                         }

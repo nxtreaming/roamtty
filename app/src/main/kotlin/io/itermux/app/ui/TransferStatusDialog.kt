@@ -146,36 +146,43 @@ internal fun TransferStatusDialog(status: TransferStatus, onCancel: () -> Unit, 
  * where each one ended up: in the prompt, in the editor (the prompt refused the paste) or failed.
  */
 @Composable
-internal fun ImageInsertDialog(status: TransferStatus, onCancel: () -> Unit, onDismiss: () -> Unit) {
+internal fun ImageInsertDialog(status: TransferStatus, onCancel: () -> Unit, onDismiss: () -> Unit,
+    onBackground: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val running = status.running
     val total = status.imageTotal
     val images = status.images
     val done = images.size
+    val allImages = status.attachAllImages
     val fraction = if (status.total > 0) (status.bytes.toDouble() / status.total).coerceIn(0.0, 1.0).toFloat() else 0f
     val inserted = images.count { it.outcome == ImageOutcome.INSERTED }
     val inEditor = images.count { it.outcome == ImageOutcome.IN_EDITOR }
     val failed = images.count { it.outcome == ImageOutcome.FAILED }
     val maxHeight = dialogMaxHeight()
-    AlertDialog(onDismissRequest = { if (!running) onDismiss() }, modifier = Modifier.testTag("image-insert-dialog"),
+    AlertDialog(onDismissRequest = { if (running) onBackground?.invoke() else onDismiss() }, modifier = Modifier.testTag("image-insert-dialog"),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusBadge(when {
                     running -> TransferMood.RUNNING
                     failed > 0 -> TransferMood.PROBLEM
                     else -> TransferMood.SUCCESS
-                }, R.drawable.ic_image)
+                }, if (allImages) R.drawable.ic_image else R.drawable.ic_attach)
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text(tr(when {
-                        running -> "正在插入图片"
-                        failed == done -> "图片插入失败"
-                        else -> "图片插入结果"
+                        running -> if (allImages) "正在插入图片" else "正在插入附件"
+                        failed == done -> if (allImages) "图片插入失败" else "附件插入失败"
+                        else -> if (allImages) "图片插入结果" else "附件插入结果"
                     }), style = MaterialTheme.typography.titleLarge)
-                    val subtitle = if (running) trf("第 %d 张，共 %d 张", (done + 1).coerceAtMost(total), total).takeIf { total > 1 }
+                    val subtitle = if (running) trf(
+                        if (allImages) "第 %d 张，共 %d 张" else "第 %d 个，共 %d 个",
+                        (done + 1).coerceAtMost(total), total,
+                    ).takeIf { total > 1 }
                         // Rows carry each outcome; the summary stays one short line.
-                        else listOfNotNull(trf("成功 %d 张", inserted + inEditor).takeIf { inserted + inEditor > 0 },
-                            trf("失败 %d 张", failed).takeIf { failed > 0 }).joinToString(" · ")
+                        else listOfNotNull(
+                            trf(if (allImages) "成功 %d 张" else "成功 %d 个", inserted + inEditor).takeIf { inserted + inEditor > 0 },
+                            trf(if (allImages) "失败 %d 张" else "失败 %d 个", failed).takeIf { failed > 0 },
+                        ).joinToString(" · ")
                     subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                         modifier = Modifier.testTag("image-insert-count")) }
                 }
@@ -186,8 +193,8 @@ internal fun ImageInsertDialog(status: TransferStatus, onCancel: () -> Unit, onD
                 if (running) {
                     RoundedProgress({ (done + fraction) / total }, Modifier.testTag("image-insert-progress"))
                     Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr(if (status.total < 0) "正在处理图片…" else "正在上传…"), Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        Text(tr(if (status.total < 0) (if (allImages) "正在处理图片…" else "正在读取文件…") else "正在上传…"),
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         if (status.total > 0) Text("${formatRemoteSize(status.bytes)} / ${formatRemoteSize(status.total)}",
                             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                             color = colors.onSurfaceVariant)
@@ -197,11 +204,15 @@ internal fun ImageInsertDialog(status: TransferStatus, onCancel: () -> Unit, onD
                         if (index > 0) GroupedDivider(start = 32.dp)
                         ImageInsertRow(image, Modifier.testTag("image-insert-row-$index"))
                     }
-                    if (inEditor > 0) Text(tr("终端暂时无法接收粘贴，这些图片路径已放入编辑区，确认后再发送。"),
+                    if (inEditor > 0) Text(tr(if (allImages) "终端暂时无法接收粘贴，这些图片路径已放入编辑区，确认后再发送。"
+                        else "终端暂时无法接收粘贴，这些文件路径已放入编辑区，确认后再发送。"),
                         Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
         },
+        dismissButton = if (running && onBackground != null) { {
+            TextButton(onClick = onBackground, modifier = Modifier.testTag("image-insert-background")) { Text(tr("后台传输")) }
+        } } else null,
         confirmButton = {
             if (running) TextButton(onClick = onCancel, colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) {
                 Text(tr("取消"))

@@ -304,6 +304,7 @@ class TerminalLayoutTest {
             checkPicker("terminal-files", Intent.ACTION_OPEN_DOCUMENT, "*/*", longPress = true)
             compose.waitUntil(8000) { ViewCompat.getRootWindowInsets(compose.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false }
             if (Build.VERSION.SDK_INT >= 33) checkPicker("select-image", "android.provider.action.PICK_IMAGES", "image/*")
+            checkPicker("select-image", Intent.ACTION_OPEN_DOCUMENT, "*/*", longPress = true)
             compose.onNodeWithTag("terminal-files").performTouchInput { click() }
             // The OpenSSH fixture's home, where the sheet opens, has ~/projects.
             compose.waitForDownloadEntry("projects", 8000)

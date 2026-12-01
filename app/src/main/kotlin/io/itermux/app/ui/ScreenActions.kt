@@ -470,7 +470,7 @@ internal class ScreenActions(
         val connected = available.filter { it.state.value.phase == Phase.CONNECTED }
         when {
             connected.isEmpty() -> {
-                toast(tr("请先连接一台主机后再分享图片"))
+                toast(tr("请先连接一台主机后再分享文件"))
                 state.page = AppPage.HOME
             }
             connected.size == 1 -> uploadSharedImages(connected.first(), uris)

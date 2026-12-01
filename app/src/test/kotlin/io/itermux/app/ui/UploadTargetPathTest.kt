@@ -2,6 +2,8 @@ package io.itermux.app.ui
 
 import io.itermux.app.session.DownloadItem
 import io.itermux.app.session.DownloadPhase
+import io.itermux.app.session.ImageInsert
+import io.itermux.app.session.ImageOutcome
 import io.itermux.app.session.TransferStatus
 import io.itermux.ssh.RemoteEntry
 import org.junit.Assert.assertEquals
@@ -69,5 +71,17 @@ class UploadTargetPathTest {
             ),
         )
         assertEquals(0.5f, transferProgressFraction(multi)!!, 0.001f)
+
+        val attachInit = TransferStatus(running = true, bytes = 0, total = -1, imageTotal = 2)
+        assertNull(transferProgressFraction(attachInit))
+
+        val attachRunning = TransferStatus(
+            running = true,
+            bytes = 500,
+            total = 1000,
+            imageTotal = 2,
+            images = listOf(ImageInsert("a.pdf", ImageOutcome.INSERTED, "/tmp/roamtty-file-1-a.pdf")),
+        )
+        assertEquals(0.75f, transferProgressFraction(attachRunning)!!, 0.001f)
     }
 }

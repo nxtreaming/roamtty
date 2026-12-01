@@ -21,11 +21,11 @@ internal fun ShareTargetSheet(choices: List<TerminalConnection>, onDismiss: () -
     val landscape = isLandscape()
     AppSheet(onDismiss = onDismiss, fullScreen = landscape, wide = landscape) {
         // Landscape: the flat bar of every other landscape page, so the sessions keep the height.
-        if (landscape) LandscapeBar(tr("选择会话以上传图片"), detail = tr("选择接收图片的主机和会话。"), leading = {
+        if (landscape) LandscapeBar(tr("选择会话以插入附件"), detail = tr("选择接收附件的主机和会话。"), leading = {
             ToolbarIcon(io.itermux.app.R.drawable.ic_close, tr("关闭"), onClick = onDismiss)
         })
         LazyColumn(Modifier.weight(1f)) {
-            if (!landscape) item { SheetHeader(tr("选择会话以上传图片"), tr("选择接收图片的主机和会话。"), onDismiss) }
+            if (!landscape) item { SheetHeader(tr("选择会话以插入附件"), tr("选择接收附件的主机和会话。"), onDismiss) }
             items(choices.size, key = { choices[it].id }) { index ->
                 val session = choices[index]
                 val title by session.title.collectAsStateWithLifecycle()

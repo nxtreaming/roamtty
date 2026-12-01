@@ -14,16 +14,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PlainTooltip
-import androidx.compose.material3.Text
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,13 +41,23 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.itermux.app.R
 import io.itermux.app.session.DownloadPhase
+import io.itermux.app.session.ImageOutcome
 import io.itermux.app.session.TransferStatus
 import io.itermux.app.tr
 import kotlinx.coroutines.delay
 
-/** Overall fraction in `0f..1f` for a running file transfer, or null when the total size is unknown. */
+/** Overall fraction in `0f..1f` for a running transfer or attachment batch, or null when the total size is unknown. */
 internal fun transferProgressFraction(status: TransferStatus): Float? {
     if (!status.running) return null
+    if (status.imageTotal > 0) {
+        val currentFraction = when {
+            status.total > 0 -> (status.bytes.toDouble() / status.total).coerceIn(0.0, 1.0).toFloat()
+            status.total == 0L -> 1f
+            status.images.isNotEmpty() -> 0f
+            else -> return null
+        }
+        return ((status.images.size + currentFraction) / status.imageTotal).coerceIn(0f, 1f)
+    }
     val downloads = status.downloads
     if (downloads.size > 1) {
         val completed = downloads.count { it.phase == DownloadPhase.COMPLETE }
@@ -70,7 +73,11 @@ internal fun transferProgressFraction(status: TransferStatus): Float? {
     return null
 }
 
-/** Unified file button (tap: browse/download/upload sheet; long-press: quick upload) plus one-tap image insert. */
+/**
+ * Terminal dock file pair:
+ * - Files button (`terminal-files`): tap for unified directory/upload/download sheet, long-press for quick upload.
+ * - Attach button (`select-image`): tap for instant Photo Picker, long-press for arbitrary attachment files.
+ */
 @Composable
 internal fun TerminalFileActions(
     connected: Boolean,
@@ -87,15 +94,15 @@ internal fun TerminalFileActions(
         onQuickUpload = { onAction(FileAction.UPLOAD) },
         onOpenStatus = onOpenStatus,
     )
-    FileActionButton(
-        icon = R.drawable.ic_image,
-        label = tr("插入图片"),
-        tag = "select-image",
-        enabled = connected && !transferStatus.running,
-    ) { onAction(FileAction.SELECT_IMAGE) }
+    DockAttachButton(
+        connected = connected,
+        status = transferStatus,
+        onPickPhotos = { onAction(FileAction.SELECT_IMAGE) },
+        onPickAnyFiles = { onAction(FileAction.ATTACH_FILES) },
+        onOpenStatus = onOpenStatus,
+    )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DockFilesButton(
     connected: Boolean,
@@ -105,18 +112,82 @@ private fun DockFilesButton(
     onQuickUpload: () -> Unit,
     onOpenStatus: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val haptics = LocalHapticFeedback.current
     val isFileTransfer = status.imageTotal == 0
     val running = isFileTransfer && status.running
     val failed = isFileTransfer && !status.running && status.result != null && status.succeeded == false && !status.cancelled
+    val doneFlash = rememberDoneFlash(running, isFileTransfer && status.succeeded == true, status.result)
+
+    DockTransferActionButton(
+        idleIcon = R.drawable.ic_folder,
+        runningIcon = if (status.isUpload) R.drawable.ic_upload else R.drawable.ic_download,
+        description = when {
+            running -> tr("正在传输文件")
+            failed -> tr("文件传输失败")
+            else -> tr("文件")
+        },
+        longClickLabel = tr("上传文件"),
+        tag = "terminal-files",
+        errorBadgeTag = "terminal-files-badge-error",
+        running = running,
+        doneFlash = doneFlash,
+        failed = failed,
+        active = sheetOpen,
+        fraction = if (running) transferProgressFraction(status) else null,
+        tapEnabled = running || failed || (connected && !status.running),
+        longPressEnabled = connected && !status.running,
+        onClick = { if (running || failed) onOpenStatus() else onOpenFiles() },
+        onLongClick = onQuickUpload,
+    )
+}
+
+@Composable
+private fun DockAttachButton(
+    connected: Boolean,
+    status: TransferStatus,
+    onPickPhotos: () -> Unit,
+    onPickAnyFiles: () -> Unit,
+    onOpenStatus: () -> Unit,
+) {
+    val isAttach = status.imageTotal > 0
+    val running = isAttach && status.running
+    val allInserted = isAttach && !status.running && status.result != null && !status.cancelled &&
+        status.images.size == status.imageTotal && status.images.all { it.outcome == ImageOutcome.INSERTED }
+    val failed = isAttach && !status.running && status.result != null && !status.cancelled &&
+        status.images.any { it.outcome == ImageOutcome.FAILED }
+    val doneFlash = rememberDoneFlash(running, allInserted, status.result)
+
+    DockTransferActionButton(
+        idleIcon = R.drawable.ic_attach,
+        runningIcon = R.drawable.ic_attach,
+        description = when {
+            running -> tr("正在插入附件")
+            failed -> tr("附件插入失败")
+            else -> tr("插入附件")
+        },
+        longClickLabel = tr("插入任意文件"),
+        tag = "select-image",
+        errorBadgeTag = "select-image-badge-error",
+        running = running,
+        doneFlash = doneFlash,
+        failed = failed,
+        active = false,
+        fraction = if (running) transferProgressFraction(status) else null,
+        tapEnabled = running || failed || (connected && !status.running),
+        longPressEnabled = connected && !status.running,
+        onClick = { if (running || failed) onOpenStatus() else onPickPhotos() },
+        onLongClick = onPickAnyFiles,
+    )
+}
+
+@Composable
+private fun rememberDoneFlash(running: Boolean, succeeded: Boolean, resultKey: String?): Boolean {
     var wasRunning by remember { mutableStateOf(false) }
     var doneFlash by remember { mutableStateOf(false) }
-    LaunchedEffect(running, status.succeeded, status.result) {
+    LaunchedEffect(running, succeeded, resultKey) {
         if (running) {
             wasRunning = true
             doneFlash = false
-        } else if (wasRunning && isFileTransfer && status.succeeded == true) {
+        } else if (wasRunning && succeeded) {
             wasRunning = false
             doneFlash = true
             delay(1_100)
@@ -125,10 +196,34 @@ private fun DockFilesButton(
             wasRunning = false
         }
     }
+    return doneFlash
+}
 
-    val fraction = if (running) transferProgressFraction(status) else null
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DockTransferActionButton(
+    @DrawableRes idleIcon: Int,
+    @DrawableRes runningIcon: Int,
+    description: String,
+    longClickLabel: String,
+    tag: String,
+    errorBadgeTag: String,
+    running: Boolean,
+    doneFlash: Boolean,
+    failed: Boolean,
+    active: Boolean,
+    fraction: Float?,
+    tapEnabled: Boolean,
+    longPressEnabled: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptics = LocalHapticFeedback.current
+    val successColor = StatusColors.success
+
     val spinAngle = if (running && fraction == null) {
-        rememberInfiniteTransition(label = "dock-file-spin").animateFloat(
+        rememberInfiniteTransition(label = "$tag-spin").animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
@@ -136,31 +231,23 @@ private fun DockFilesButton(
         ).value
     } else 0f
 
-    val successColor = StatusColors.success
     val tint = when {
-        running || sheetOpen -> colors.primary
+        running || active -> colors.primary
         doneFlash -> successColor
         failed -> colors.error
         else -> LocalContentColor.current
     }
     val wash = when {
-        running || sheetOpen -> colors.primary.copy(alpha = 0.14f)
+        running || active -> colors.primary.copy(alpha = 0.14f)
         doneFlash -> successColor.copy(alpha = 0.16f)
         failed -> colors.error.copy(alpha = 0.16f)
         else -> Color.Transparent
     }
     val iconRes = when {
-        running -> if (status.isUpload) R.drawable.ic_upload else R.drawable.ic_download
+        running -> runningIcon
         doneFlash -> R.drawable.ic_check
-        else -> R.drawable.ic_folder
+        else -> idleIcon
     }
-    val description = when {
-        running -> tr("正在传输文件")
-        failed -> tr("文件传输失败")
-        else -> tr("文件")
-    }
-    val tapEnabled = running || failed || (connected && !status.running)
-    val canQuickUpload = connected && !status.running
 
     Box(
         Modifier
@@ -171,16 +258,16 @@ private fun DockFilesButton(
                 enabled = tapEnabled,
                 role = Role.Button,
                 onClickLabel = description,
-                onClick = { if (running || failed) onOpenStatus() else onOpenFiles() },
-                onLongClickLabel = if (canQuickUpload) tr("上传文件") else null,
-                onLongClick = if (canQuickUpload) { {
+                onClick = onClick,
+                onLongClickLabel = if (longPressEnabled) longClickLabel else null,
+                onLongClick = if (longPressEnabled) { {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onQuickUpload()
+                    onLongClick()
                 } } else null,
             )
             .alpha(if (tapEnabled) 1f else 0.38f)
             .semantics { contentDescription = description }
-            .testTag("terminal-files"),
+            .testTag(tag),
         contentAlignment = Alignment.Center,
     ) {
         val trackColor = colors.onSurface.copy(alpha = 0.14f)
@@ -214,22 +301,8 @@ private fun DockFilesButton(
                     .size(7.dp)
                     .clip(CircleShape)
                     .background(colors.error)
-                    .testTag("terminal-files-badge-error"),
+                    .testTag(errorBadgeTag),
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FileActionButton(@DrawableRes icon: Int, label: String, tag: String, enabled: Boolean, onClick: () -> Unit) {
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text(label) } },
-        state = rememberTooltipState(),
-    ) {
-        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).testTag(tag)) {
-            Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(22.dp))
         }
     }
 }
