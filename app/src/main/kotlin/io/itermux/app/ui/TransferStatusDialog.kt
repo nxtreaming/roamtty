@@ -43,7 +43,8 @@ internal fun readableFolder(path: String): String =
 private fun dialogMaxHeight() = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.52f
 
 @Composable
-internal fun TransferStatusDialog(status: TransferStatus, onCancel: () -> Unit, onDismiss: () -> Unit) {
+internal fun TransferStatusDialog(status: TransferStatus, onCancel: () -> Unit, onDismiss: () -> Unit,
+    onBackground: (() -> Unit)? = null) {
     val transferring = status.running
     val result = status.result
     val downloads = status.downloads
@@ -75,10 +76,10 @@ internal fun TransferStatusDialog(status: TransferStatus, onCancel: () -> Unit, 
         downloads.size == 1 && allComplete -> formatRemoteSize(downloads.single().bytes)
         else -> null
     }
-    AlertDialog(onDismissRequest = { if (!transferring) onDismiss() }, modifier = Modifier.testTag("transfer-dialog"),
+    AlertDialog(onDismissRequest = { if (transferring) onBackground?.invoke() else onDismiss() }, modifier = Modifier.testTag("transfer-dialog"),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusBadge(mood)
+                StatusBadge(mood, runningIcon = if (status.isUpload) R.drawable.ic_upload else R.drawable.ic_download)
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text(title, style = MaterialTheme.typography.titleLarge)
@@ -120,11 +121,19 @@ internal fun TransferStatusDialog(status: TransferStatus, onCancel: () -> Unit, 
                 }
             }
         },
-        dismissButton = if (!transferring && downloads.isNotEmpty()) { {
-            TextButton(onClick = { details = !details }, modifier = Modifier.testTag("download-result-details")) {
-                Text(tr(if (details) "收起详情" else "查看详情"))
-            }
-        } } else null,
+        dismissButton = when {
+            transferring && onBackground != null -> { {
+                TextButton(onClick = onBackground, modifier = Modifier.testTag("transfer-background")) {
+                    Text(tr("后台传输"))
+                }
+            } }
+            !transferring && downloads.isNotEmpty() -> { {
+                TextButton(onClick = { details = !details }, modifier = Modifier.testTag("download-result-details")) {
+                    Text(tr(if (details) "收起详情" else "查看详情"))
+                }
+            } }
+            else -> null
+        },
         confirmButton = {
             if (transferring) TextButton(onClick = onCancel, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                 Text(tr(if (downloads.size > 1) "取消全部" else "取消传输"))

@@ -21,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap
 internal data class TransferStatus(val name: String = "", val bytes: Long = 0,
     val total: Long = -1, val running: Boolean = false, val result: String? = null,
     val succeeded: Boolean? = null,
+    val isUpload: Boolean = false,
+    val fileName: String = "",
     val downloads: List<DownloadItem> = emptyList(), val bytesPerSecond: Double = 0.0,
     /** Images in an insert batch (0 for any other transfer) and the outcome of each one finished so far. */
     val imageTotal: Int = 0, val images: List<ImageInsert> = emptyList(), val cancelled: Boolean = false,
@@ -74,6 +76,8 @@ class FileTransferController(private val scope: CoroutineScope) {
     }
     internal var selectedDownloads by mutableStateOf(emptyList<DownloadItem>())
     internal var pendingDownloads by mutableStateOf(emptyList<DownloadItem>())
+    /** Whether the modal transfer details dialog is explicitly expanded over the terminal. */
+    var statusDialogOpen by mutableStateOf(false)
     private val mutableStatus = MutableStateFlow(TransferStatus())
     internal val status = mutableStatus.asStateFlow()
     private var job: Job? = null
@@ -135,15 +139,22 @@ class FileTransferController(private val scope: CoroutineScope) {
         }
     }.getOrNull()?.takeIf { it.isNotBlank() }
 
-    fun dismiss() { if (!mutableStatus.value.running) mutableStatus.update { it.copy(result = null) } }
+    fun dismiss() {
+        if (!mutableStatus.value.running) {
+            statusDialogOpen = false
+            mutableStatus.update { it.copy(result = null) }
+        }
+    }
 
     /**
      * @param operation returns an optional success message; null keeps the default 「传输完成」.
      */
     private fun start(name: String, total: Long = -1, downloads: List<DownloadItem> = emptyList(), images: Int = 0,
-        operation: suspend ((Long) -> Unit) -> String?) {
+        isUpload: Boolean = false, fileName: String = "", operation: suspend ((Long) -> Unit) -> String?) {
         check(job == null) { "A transfer is already running" }
-        mutableStatus.value = TransferStatus(name = name, total = total, running = true, downloads = downloads, imageTotal = images)
+        statusDialogOpen = false
+        mutableStatus.value = TransferStatus(name = name, total = total, running = true, isUpload = isUpload,
+            fileName = fileName, downloads = downloads, imageTotal = images)
         val task = scope.launch(start = CoroutineStart.LAZY) {
             var reported = 0L
             var latestBytes: Long? = null
@@ -187,7 +198,7 @@ class FileTransferController(private val scope: CoroutineScope) {
 
     fun upload(context: Context, session: TerminalConnection, uri: Uri, path: String, name: String, size: Long) {
         val resolver = context.applicationContext.contentResolver
-        start(trf("上传 %s", name), size) { progress ->
+        start(trf("上传 %s", name), size, isUpload = true, fileName = name) { progress ->
             withContext(Dispatchers.IO) {
                 val input = resolver.openInputStream(uri) ?: throw IOException(tr("无法打开本地文件"))
                 input.use { session.upload(path, it, progress) }

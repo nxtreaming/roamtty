@@ -1,0 +1,2752 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Roamtty · 终端文件按钮与传输交互方案</title>
+<style>
+:root {
+  /* Exact Roamtty DarkColors (ItermuxTheme.kt) */
+  --page: #18191b;
+  --bg: #252728;
+  --surface: #303230;
+  --surface-low: #303230;
+  --surface-c: #353632;
+  --surface-high: #3d3e39;
+  --surface-highest: #484944;
+  --dock-bg: rgba(53, 54, 50, 0.88);
+  --popover-bg: rgba(48, 50, 48, 0.96);
+  --on: #f3f0ea;
+  --on-var: #c7c4bd;
+  --outline: #9a9890;
+  --outline-var: #50514b;
+  --hair: rgba(243, 240, 234, 0.09);
+  --wash: rgba(243, 240, 234, 0.07);
+  --primary: #efa783;
+  --on-primary: #442315;
+  --primary-container: #5b3c30;
+  --on-primary-container: #f9d9c9;
+  --primary-wash: rgba(239, 167, 131, 0.14);
+  --secondary-container: #47413b;
+  --ok: #7fd19b;
+  --warn: #f2c46d;
+  --err: #ffb4a8;
+  --on-err: #5e1c17;
+  --term-bg: #1e2022;
+  --term-fg: #e6e3dc;
+  --term-dim: #8d8b85;
+  --term-cyan: #72c4d6;
+  --term-green: #7fd19b;
+  --bezel: #0f1011;
+  --scrim: rgba(0, 0, 0, 0.44);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html[data-theme="light"] {
+  /* Exact Roamtty LightColors (ItermuxTheme.kt) */
+  --page: #e8e4dd;
+  --bg: #f3f0eb;
+  --surface: #fffdf9;
+  --surface-low: #f6f3ee;
+  --surface-c: #f1eee8;
+  --surface-high: #ebe7e0;
+  --surface-highest: #e5e0d8;
+  --dock-bg: rgba(246, 243, 238, 0.92);
+  --popover-bg: rgba(255, 253, 249, 0.97);
+  --on: #2b2a27;
+  --on-var: #5f5b54;
+  --outline: #827a70;
+  --outline-var: #d8d1c8;
+  --hair: rgba(43, 42, 39, 0.09);
+  --wash: rgba(43, 42, 39, 0.06);
+  --primary: #9e462c;
+  --on-primary: #ffffff;
+  --primary-container: #f4ded3;
+  --on-primary-container: #682f20;
+  --primary-wash: rgba(158, 70, 44, 0.12);
+  --secondary-container: #ece4db;
+  --ok: #2e7d4f;
+  --warn: #9a6200;
+  --err: #b32631;
+  --on-err: #ffffff;
+  --term-bg: #faf7f2;
+  --term-fg: #2b2a27;
+  --term-dim: #7b756c;
+  --term-cyan: #1f7489;
+  --term-green: #2e7d4f;
+  --bezel: #cfc8be;
+  --scrim: rgba(24, 22, 19, 0.32);
+  --shadow: 0 12px 28px rgba(43, 42, 39, 0.18);
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--on);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+}
+input { font: inherit; color: inherit; }
+.mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* Header & Sticky Nav */
+.hero {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 24px 16px 10px;
+}
+.hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.eyebrow {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--primary);
+  margin-bottom: 4px;
+}
+h1 {
+  font-size: 22px;
+  line-height: 1.28;
+  margin: 0 0 6px;
+  font-weight: 650;
+}
+.lead {
+  color: var(--on-var);
+  margin: 0;
+  max-width: 720px;
+  font-size: 13.5px;
+}
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 99px;
+  background: var(--surface-high);
+  border: 1px solid var(--hair);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--on);
+  transition: transform 140ms var(--ease-out), background-color 150ms ease;
+  flex: none;
+}
+.theme-toggle:active { transform: scale(0.97); }
+
+.nav-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: color-mix(in srgb, var(--page) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--hair);
+}
+nav {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 10px 16px;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+nav::-webkit-scrollbar { display: none; }
+nav a {
+  flex: none;
+  padding: 6px 13px;
+  border-radius: 99px;
+  background: var(--surface-c);
+  border: 1px solid var(--hair);
+  color: var(--on-var);
+  text-decoration: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+nav a.rec-nav {
+  background: var(--primary-wash);
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+  color: var(--primary);
+}
+
+main {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 12px 16px 84px;
+}
+
+.section {
+  padding-top: 28px;
+  scroll-margin-top: 62px;
+}
+.section + .section {
+  margin-top: 28px;
+  border-top: 1px solid var(--hair);
+}
+.sec-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.badge-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+  font-size: 12.5px;
+}
+.badge-rec {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+  border: 1px solid color-mix(in srgb, var(--ok) 36%, transparent);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.badge-alt {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  background: var(--wash);
+  color: var(--on-var);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+h2 {
+  font-size: 18px;
+  margin: 0;
+  font-weight: 650;
+}
+.sec-desc {
+  color: var(--on-var);
+  font-size: 13.5px;
+  margin: 4px 0 16px;
+  max-width: 780px;
+}
+
+/* Segmented pills for page controls */
+.pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+  align-items: center;
+}
+.seg-ctrl {
+  display: inline-flex;
+  background: var(--surface-c);
+  border: 1px solid var(--hair);
+  border-radius: 12px;
+  padding: 3px;
+  gap: 2px;
+}
+.seg-ctrl button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--on-var);
+  transition: background-color 150ms ease, color 150ms ease, transform 140ms var(--ease-out);
+}
+.seg-ctrl button:active { transform: scale(0.97); }
+.seg-ctrl button.on {
+  background: var(--surface-highest);
+  color: var(--on);
+  font-weight: 600;
+}
+.action-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--surface-high);
+  border: 1px solid var(--hair);
+  font-size: 12.5px;
+  color: var(--on);
+  transition: transform 140ms var(--ease-out), background-color 150ms ease;
+}
+.action-chip:active { transform: scale(0.97); }
+.action-chip.primary-chip {
+  background: var(--primary-wash);
+  border-color: color-mix(in srgb, var(--primary) 40%, transparent);
+  color: var(--primary);
+}
+
+/* Before / After Dock Compare */
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+.compare-card {
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  border-radius: 20px;
+  padding: 16px;
+}
+.compare-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 12px;
+  gap: 8px;
+}
+.compare-title { font-size: 15px; font-weight: 650; }
+.stat-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: var(--wash);
+  color: var(--on-var);
+}
+.stat-pill.good {
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
+.mini-stage {
+  position: relative;
+  height: 416px;
+  border-radius: 20px;
+  background: var(--term-bg);
+  border: 1px solid var(--hair);
+  overflow: hidden;
+  padding: 14px;
+}
+.mini-stage.landscape-stage {
+  height: 240px;
+}
+.mini-term-lines {
+  font: 11px/1.55 "JetBrains Mono", ui-monospace, Menlo, monospace;
+  color: var(--term-dim);
+  white-space: pre-wrap;
+  margin: 0;
+  max-width: calc(100% - 62px);
+}
+.mini-term-lines .cmd { color: var(--term-fg); }
+.mini-term-lines .ok { color: var(--term-green); }
+.mini-term-lines .hi { color: var(--primary); }
+.ime-ghost {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 112px;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--on) 4%, transparent),
+    color-mix(in srgb, var(--on) 4%, transparent) 8px,
+    transparent 8px,
+    transparent 16px
+  );
+  border-top: 1px dashed var(--outline-var);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--outline);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.ime-ghost.show { opacity: 1; }
+
+/* Real Roamtty Dock Pill */
+.dock-pill {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  background: var(--dock-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--hair);
+  border-radius: 999px;
+  padding: 2px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.32);
+  z-index: 5;
+  transition: transform 200ms var(--ease-out), opacity 180ms ease;
+}
+.dock-pill.two-col {
+  width: 88px;
+  border-radius: 22px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+}
+.dock-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  color: var(--on);
+  transition: transform 140ms var(--ease-out), background-color 150ms ease, color 150ms ease;
+}
+.dock-btn:active { transform: scale(0.92); }
+.dock-btn svg { width: 20px; height: 20px; display: block; }
+.dock-btn.old-highlight {
+  background: color-mix(in srgb, var(--err) 15%, transparent);
+  color: var(--err);
+}
+.dock-btn.new-highlight {
+  background: var(--primary-wash);
+  color: var(--primary);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+.dock-btn.active {
+  background: var(--primary-wash);
+  color: var(--primary);
+}
+.dock-btn.voice-live {
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
+.dock-dot {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  top: 8px;
+  right: 8px;
+}
+.dock-countdown {
+  position: absolute;
+  inset: 5px;
+  pointer-events: none;
+}
+.dock-tag-note {
+  position: absolute;
+  right: 60px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.28);
+}
+.dock-tag-note.err-note {
+  background: color-mix(in srgb, var(--err) 20%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--err) 45%, transparent);
+  color: var(--err);
+}
+.dock-tag-note.new-note {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.compare-foot {
+  margin: 12px 0 0;
+  padding-left: 16px;
+  color: var(--on-var);
+  font-size: 12.5px;
+}
+.compare-foot li { margin: 4px 0; }
+
+/* Interactive Showcase Layout */
+.showcase {
+  display: grid;
+  grid-template-columns: minmax(290px, 360px) 1fr;
+  gap: 24px;
+  align-items: start;
+}
+@media (max-width: 820px) {
+  .showcase {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Interactive Phone Mockup */
+.phone-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.phone {
+  width: 100%;
+  max-width: 356px;
+  height: 676px;
+  border-radius: 34px;
+  border: 6px solid var(--bezel);
+  background: var(--term-bg);
+  position: relative;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+}
+.statusbar {
+  height: 30px;
+  padding: 6px 20px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--term-fg);
+  opacity: 0.85;
+  flex: none;
+  z-index: 2;
+}
+.ctx-ring {
+  position: absolute;
+  top: 34px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--dock-bg);
+  border: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--ok);
+  z-index: 3;
+}
+.term-canvas {
+  flex: 1;
+  padding: 6px 58px 16px 14px;
+  font: 11.5px/1.55 "JetBrains Mono", ui-monospace, Menlo, monospace;
+  color: var(--term-fg);
+  overflow: hidden;
+  position: relative;
+}
+.term-canvas .dim { color: var(--term-dim); }
+.term-canvas .accent { color: var(--primary); }
+.term-canvas .ok { color: var(--term-green); }
+.term-canvas .cyan { color: var(--term-cyan); }
+.term-canvas .path-link {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  color: var(--term-cyan);
+}
+.cursor-block {
+  display: inline-block;
+  width: 7px;
+  height: 13px;
+  background: var(--primary);
+  vertical-align: -2px;
+  animation: blink 1.1s steps(1) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+
+/* Top Notice Toast inside Phone */
+.top-notice {
+  position: absolute;
+  top: 34px;
+  left: 14px;
+  right: 14px;
+  z-index: 40;
+  background: var(--surface-high);
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
+  color: var(--on);
+  border-radius: 20px;
+  padding: 9px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.36);
+  transform: translateY(-140%);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 240ms var(--ease-out), opacity 180ms ease;
+}
+.top-notice.show {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+.top-notice .n-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+}
+
+/* Inline Non-blocking Transfer Pill over Terminal */
+.live-transfer-pill {
+  position: absolute;
+  bottom: 16px;
+  left: 14px;
+  right: 64px;
+  z-index: 15;
+  background: var(--popover-bg);
+  border: 1px solid var(--hair);
+  border-radius: 16px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.38);
+  transform: translateY(16px);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 200ms var(--ease-out), opacity 160ms ease;
+}
+.live-transfer-pill.show {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+.lt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.lt-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lt-meta { color: var(--primary); font-weight: 600; flex: none; font-variant-numeric: tabular-nums; }
+.lt-track {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--wash);
+  overflow: hidden;
+}
+.lt-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 99px;
+  background: var(--primary);
+  transition: width 120ms linear;
+}
+
+/* Pulse Tap Hint on Dock File Button */
+.tap-hint-pill {
+  position: absolute;
+  right: 58px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 5px 10px;
+  border-radius: 10px;
+  box-shadow: 0 6px 16px rgba(0,0,0,0.35);
+  z-index: 6;
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 180ms var(--ease-out);
+}
+.tap-hint-pill.hide { opacity: 0; transform: translateY(-50%) translateX(6px); }
+
+/* Bottom Sheet (AppSheet exact geometry: 28dp top radius, #303230) */
+.sheet-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 20;
+  transition: opacity 220ms ease;
+}
+.sheet-scrim.open { opacity: 1; pointer-events: auto; }
+
+.sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 86%;
+  background: var(--surface-low);
+  border-radius: 28px 28px 0 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  transform: translateY(100%);
+  transition: transform 280ms var(--ease-drawer);
+  box-shadow: 0 -10px 32px rgba(0,0,0,0.42);
+  overflow: hidden;
+}
+.sheet.open { transform: translateY(0); }
+.sheet-handle-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+  flex: none;
+}
+.sheet-handle {
+  width: 34px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--outline);
+  opacity: 0.45;
+}
+
+/* Sheet Top Bar (FileBrowserPathBar) */
+.sheet-bar {
+  display: flex;
+  align-items: center;
+  padding: 0 6px 4px;
+  min-height: 44px;
+  gap: 2px;
+  flex: none;
+}
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on);
+  flex: none;
+  transition: background-color 140ms ease, transform 140ms var(--ease-out), color 140ms ease;
+}
+.icon-btn:active { transform: scale(0.93); background: var(--wash); }
+.icon-btn.on { color: var(--primary); background: var(--primary-wash); }
+.icon-btn:disabled { opacity: 0.34; pointer-events: none; }
+.icon-btn svg { width: 19px; height: 19px; }
+
+.crumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 4px;
+}
+.crumbs::-webkit-scrollbar { display: none; }
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--on-var);
+  white-space: nowrap;
+  flex: none;
+}
+.crumb.current {
+  color: var(--on);
+  font-weight: 650;
+  font-size: 14.5px;
+}
+.crumb-sep {
+  color: var(--outline);
+  font-size: 12px;
+  flex: none;
+}
+
+/* Search Row */
+.search-row {
+  padding: 0 14px 8px;
+  display: none;
+  flex: none;
+}
+.search-row.show { display: block; }
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--surface-high);
+  border: 1px solid var(--hair);
+}
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  outline: 0;
+  font-size: 13px;
+  color: var(--on);
+}
+.search-box input::placeholder { color: var(--outline); }
+
+.sheet-divider {
+  height: 1px;
+  background: var(--hair);
+  flex: none;
+}
+
+/* File List */
+.file-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 8px 12px;
+  position: relative;
+}
+.dir-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 6px;
+  font-size: 11.5px;
+  color: var(--on-var);
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  min-height: 54px;
+  padding: 6px 4px 6px 10px;
+  border-radius: 12px;
+  gap: 10px;
+  margin-bottom: 2px;
+  transition: background-color 140ms ease;
+}
+.file-row.selected {
+  background: var(--primary-wash);
+}
+.file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  text-align: left;
+  padding: 4px 0;
+}
+.file-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+}
+.file-icon.dir { background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary); }
+.file-icon.apk { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.file-icon.md { background: color-mix(in srgb, #6aa7f5 18%, transparent); color: #6aa7f5; }
+.file-icon.code { background: color-mix(in srgb, #b394f0 18%, transparent); color: #b394f0; }
+.file-icon.img { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.file-icon.pdf { background: color-mix(in srgb, var(--err) 18%, transparent); color: var(--err); }
+.file-icon svg { width: 18px; height: 18px; }
+
+.file-text { flex: 1; min-width: 0; }
+.file-name {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--on);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-meta {
+  font-size: 11.5px;
+  color: var(--on-var);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Trailing Checkbox Hit Target (44x44) */
+.check-hit {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  transition: transform 140ms var(--ease-out);
+}
+.check-hit:active { transform: scale(0.9); }
+.check-circle {
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  border: 1.8px solid var(--outline);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 160ms var(--ease-out);
+}
+.file-row.selected .check-circle {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+  transform: scale(1.04);
+}
+.check-circle svg { width: 13px; height: 13px; opacity: 0; transition: opacity 120ms ease; }
+.file-row.selected .check-circle svg { opacity: 1; }
+
+.chevron-cell {
+  width: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--outline);
+  flex: none;
+}
+
+/* Adaptive Bottom Action Footer (Scheme A Signature) */
+.sheet-footer {
+  background: var(--surface-low);
+  border-top: 1px solid var(--hair);
+  padding: 10px 14px 14px;
+  flex: none;
+}
+.footer-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  min-height: 22px;
+}
+.footer-summary .sel-info { font-weight: 600; color: var(--on); }
+.footer-summary .clear-btn { color: var(--primary); font-weight: 600; font-size: 12.5px; padding: 2px 6px; }
+.footer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dest-btn {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  border-radius: 14px;
+  border: 1px solid var(--outline-var);
+  background: var(--surface-c);
+  padding: 0 10px 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--on);
+  transition: transform 140ms var(--ease-out);
+}
+.dest-btn:active { transform: scale(0.98); }
+.dest-btn span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.dest-btn svg { width: 16px; height: 16px; flex: none; color: var(--on-var); }
+
+.cta-btn {
+  height: 44px;
+  padding: 0 16px;
+  border-radius: 14px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 13px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  transition: transform 140ms var(--ease-out), opacity 150ms ease;
+}
+.cta-btn:active { transform: scale(0.97); }
+.cta-btn:disabled { opacity: 0.38; pointer-events: none; }
+.cta-btn svg { width: 16px; height: 16px; }
+.cta-btn.full { width: 100%; }
+
+.ghost-btn {
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--surface-high);
+  color: var(--on);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: transform 140ms var(--ease-out);
+}
+.ghost-btn:active { transform: scale(0.97); }
+
+/* Inline Upload Confirm Tray inside Scheme A Footer (replaces idle footer — zero double buttons) */
+.upload-tray-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 6px 9px 10px;
+  border-radius: 14px;
+  background: var(--surface-high);
+  border: 1px solid var(--hair);
+  margin-bottom: 10px;
+}
+.upload-tray-input {
+  width: 100%;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  padding: 0 0 1px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--on);
+  outline: none;
+  transition: border-color 140ms ease;
+}
+.upload-tray-input:focus {
+  border-bottom-color: var(--primary);
+}
+.upload-tray-sub {
+  font-size: 11px;
+  color: var(--on-var);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet-footer.staging-mode {
+  background: var(--surface-c);
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.22);
+}
+
+/* Quick Preview Overlay covering entire Scheme A Sheet (never leaks footer) */
+.preview-overlay {
+  position: absolute;
+  inset: 0;
+  background: var(--surface-low);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  padding-top: 8px;
+  transform: translateX(100%);
+  transition: transform 240ms var(--ease-drawer);
+}
+.preview-overlay.show { transform: translateX(0); }
+.preview-body {
+  flex: 1;
+  overflow: auto;
+  padding: 14px 16px;
+  font: 12px/1.6 "JetBrains Mono", ui-monospace, Menlo, monospace;
+  color: var(--on);
+  background: var(--term-bg);
+  margin: 4px 12px 0;
+  border-radius: 14px;
+  border: 1px solid var(--hair);
+  white-space: pre-wrap;
+}
+.preview-actions {
+  display: flex;
+  gap: 8px;
+  padding: 12px 14px 14px;
+}
+
+/* Scheme B: Origin-Aware Popover (matching VoiceCallPopoverCard) */
+.popover-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: none;
+}
+.popover-backdrop.show { display: block; }
+.file-popover {
+  position: absolute;
+  right: 58px;
+  top: 50%;
+  width: 224px;
+  background: var(--popover-bg);
+  border: 1px solid var(--hair);
+  border-radius: 20px;
+  padding: 11px 12px 12px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.44);
+  z-index: 15;
+  transform-origin: right center;
+  transform: translateY(-50%) scale(0.94);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 180ms var(--ease-out), opacity 150ms ease;
+}
+.file-popover.open {
+  transform: translateY(-50%) scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}
+.pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px 9px;
+}
+.pop-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--on);
+}
+.pop-cwd {
+  font-size: 11px;
+  color: var(--on-var);
+  max-width: 126px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pop-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.pop-tile {
+  border-radius: 13px;
+  background: var(--surface-high);
+  padding: 11px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  color: var(--on);
+  transition: transform 140ms var(--ease-out), background-color 140ms ease;
+}
+.pop-tile:active { transform: scale(0.96); }
+.pop-tile.primary-tile {
+  background: var(--primary-wash);
+  color: var(--primary);
+}
+.pop-tile svg { width: 20px; height: 20px; }
+.pop-tile span { font-size: 12px; font-weight: 600; }
+.pop-tile small { font-size: 10.5px; color: var(--on-var); }
+.pop-foot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  font-size: 12px;
+  color: var(--on-var);
+  padding-left: 4px;
+  padding-right: 2px;
+}
+
+/* Scheme C: SegmentedControl inside Sheet */
+.sheet-seg-wrap {
+  padding: 4px 16px 10px;
+  flex: none;
+}
+.roam-seg {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 36px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-high);
+}
+.roam-seg-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 8px;
+  background: var(--surface-highest);
+  transition: transform 220ms var(--ease-out);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+}
+.roam-seg.right .roam-seg-thumb {
+  transform: translateX(100%);
+}
+.roam-seg button {
+  position: relative;
+  z-index: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--on-var);
+  transition: color 160ms ease;
+}
+.roam-seg button.on { color: var(--on); }
+
+.upload-drop-card {
+  margin: 14px 16px;
+  border: 1.5px dashed var(--outline-var);
+  border-radius: 18px;
+  padding: 22px 16px;
+  text-align: center;
+  background: var(--surface-c);
+  cursor: pointer;
+  transition: transform 140ms var(--ease-out), border-color 160ms ease;
+}
+.upload-drop-card:active { transform: scale(0.98); }
+.upload-drop-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--primary-wash);
+  color: var(--primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+/* Info Cards alongside Phone */
+.info-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.info-card {
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  border-radius: 18px;
+  padding: 16px;
+}
+.info-card h3 {
+  font-size: 14.5px;
+  margin: 0 0 8px;
+  color: var(--on);
+}
+.step-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.step-list li {
+  display: flex;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--on-var);
+  align-items: flex-start;
+}
+.step-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--primary-wash);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 1px;
+}
+.step-list b { color: var(--on); font-weight: 600; }
+
+.pros-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--on-var);
+}
+.pros-list li { display: flex; gap: 8px; }
+.pros-list .p { color: var(--ok); font-weight: 700; flex: none; }
+.pros-list .m { color: var(--warn); font-weight: 700; flex: none; }
+
+/* Icon & State Lab */
+.lab-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+.icon-card {
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  border-radius: 18px;
+  padding: 16px;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.icon-preview-slot {
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  background: var(--term-bg);
+  border: 1px solid var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.icon-preview-pill {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--dock-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on);
+}
+.icon-preview-pill svg { width: 22px; height: 22px; }
+
+.state-stage {
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  border-radius: 20px;
+  padding: 18px;
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  align-items: center;
+}
+.state-demo-pill {
+  width: 52px;
+  height: 156px;
+  border-radius: 999px;
+  background: var(--dock-bg);
+  border: 1px solid var(--hair);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.3);
+}
+.state-ring-svg {
+  position: absolute;
+  inset: 4px;
+  transform: rotate(-90deg);
+}
+
+/* Decision Summary Cards */
+.decision-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+.decision-card {
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  border-radius: 18px;
+  padding: 16px;
+}
+.decision-card.featured {
+  border-color: color-mix(in srgb, var(--primary) 50%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--primary) 7%, var(--surface)), var(--surface));
+}
+.decision-card h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.decision-card p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--on-var);
+}
+.pick-box {
+  margin-top: 20px;
+  background: var(--surface);
+  border: 1px solid var(--hair);
+  border-radius: 16px;
+  padding: 14px 16px;
+  font-size: 13px;
+  color: var(--on-var);
+}
+.pick-box code {
+  background: var(--primary-wash);
+  color: var(--primary);
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+}
+
+/* Desktop fine-pointer hover polish */
+@media (hover: hover) and (pointer: fine) {
+  .dock-btn:hover { background: var(--wash); }
+  .file-row:hover { background: var(--wash); }
+  .file-row.selected:hover { background: color-mix(in srgb, var(--primary) 18%, transparent); }
+  .pop-tile:hover { filter: brightness(1.08); }
+  .icon-btn:hover { background: var(--wash); }
+  nav a:hover { color: var(--on); border-color: var(--outline-var); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+</style>
+</head>
+<body>
+
+<!-- Exact Roamtty Vector Icons -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="ic-close" viewBox="0 0 24 24">
+      <path d="M6,6L18,18M6,18L18,6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-sessions" viewBox="0 0 24 24">
+      <path d="M7,7V5.5A2,2 0,0 1,9 3.5H19.5A2,2 0,0 1,21.5 5.5V13A2,2 0,0 1,19.5 15H17M4.5,7H15A2,2 0,0 1,17 9V18.5A2,2 0,0 1,15 20.5H4.5A2,2 0,0 1,2.5 18.5V9A2,2 0,0 1,4.5 7ZM2.5,10.5H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-desktop" viewBox="0 0 24 24">
+      <path d="M4,4h16a2,2 0 0,1 2,2v10a2,2 0 0,1 -2,2h-5v2h3v2H6v-2h3v-2H4a2,2 0 0,1 -2,-2V6a2,2 0 0,1 2,-2zM4,6v10h16V6z" fill="currentColor"/>
+    </symbol>
+    <symbol id="ic-phone" viewBox="0 0 24 24">
+      <path d="M22,16.92v3a2,2 0 0,1 -2.18,2 19.79,19.79 0 0,1 -8.63,-3.07 19.5,19.5 0 0,1 -6,-6A19.79,19.79 0 0,1 2.12,4.18 2,2 0 0,1 4.11,2h3a2,2 0 0,1 2,1.72c0.127,0.96 0.362,1.903 0.7,2.81a2,2 0 0,1 -0.45,2.11L8.09,9.91a16,16 0 0,0 6,6l1.27,-1.27a2,2 0 0,1 2.11,-0.45c0.907,0.338 1.85,0.573 2.81,0.7A2,2 0 0,1 22,16.92z" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-cloud-up" viewBox="0 0 24 24">
+      <path d="M12,13V21M8,17L12,13L16,17M4,14.9A7,7 0,1 1,15.71,8H17.5A4.5,4.5 0,0 1,20,16.24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-cloud-down" viewBox="0 0 24 24">
+      <path d="M12,13V21M8,17L12,21L16,17M4,14.9A7,7 0,1 1,15.71,8H17.5A4.5,4.5 0,0 1,20,16.24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-folder" viewBox="0 0 24 24">
+      <path d="M3,6A2,2 0,0 1,5 4H9L12,7H19A2,2 0,0 1,21 9V18A2,2 0,0 1,19 20H5A2,2 0,0 1,3 18Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-folder-transfer" viewBox="0 0 24 24">
+      <path d="M3,6A2,2 0,0 1,5 4H9L11.5,6.5H19A2,2 0,0 1,21 8.5V18A2,2 0,0 1,19 20H5A2,2 0,0 1,3 18Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M9.5,16V10.5M7.5,12.5L9.5,10.5L11.5,12.5M14.5,10.5V16M12.5,14L14.5,16L16.5,14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-cloud-both" viewBox="0 0 24 24">
+      <path d="M4,14.9A7,7 0,1 1,15.71,8H17.5A4.5,4.5 0,0 1,20,16.24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M9.5,20.5V13.5M7.3,15.7L9.5,13.5L11.7,15.7M14.5,13.5V20.5M12.3,18.3L14.5,20.5L16.7,18.3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-image" viewBox="0 0 24 24">
+      <path d="M5,3H19A2,2 0,0 1,21 5V19A2,2 0,0 1,19 21H5A2,2 0,0 1,3 19V5A2,2 0,0 1,5 3ZM3,17L8,12L12,16L15,13L21,19M16,7A1,1 0,1 0,16 9A1,1 0,1 0,16 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-commands" viewBox="0 0 24 24">
+      <path d="M3,5L6.5,8L3,11M10,8H21M3,13L6.5,16L3,19M10,16H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-settings" viewBox="0 0 24 24">
+      <path d="M9.8,2.5H14.2L14.8,5.1L16.6,6.2L19.1,5.4L21.3,9.2L19.4,11.1V12.9L21.3,14.8L19.1,18.6L16.6,17.8L14.8,18.9L14.2,21.5H9.8L9.2,18.9L7.4,17.8L4.9,18.6L2.7,14.8L4.6,12.9V11.1L2.7,9.2L4.9,5.4L7.4,6.2L9.2,5.1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    </symbol>
+    <symbol id="ic-upload" viewBox="0 0 24 24">
+      <path d="M12,16V3M7,8L12,3L17,8M4,15V19A2,2 0,0 0,6 21H18A2,2 0,0 0,20 19V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-download" viewBox="0 0 24 24">
+      <path d="M12,3V16M7,11L12,16L17,11M4,15V19A2,2 0,0 0,6 21H18A2,2 0,0 0,20 19V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-search" viewBox="0 0 24 24">
+      <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <path d="M16,16L20,20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="ic-more" viewBox="0 0 24 24">
+      <circle cx="12" cy="5" r="1.6" fill="currentColor"/>
+      <circle cx="12" cy="12" r="1.6" fill="currentColor"/>
+      <circle cx="12" cy="19" r="1.6" fill="currentColor"/>
+    </symbol>
+    <symbol id="ic-chev-left" viewBox="0 0 24 24">
+      <path d="M15,6L9,12L15,18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-chev-right" viewBox="0 0 24 24">
+      <path d="M9,6L15,12L9,18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-check" viewBox="0 0 24 24">
+      <path d="M5,12.5L9.5,17L19,7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-server" viewBox="0 0 24 24">
+      <rect x="3" y="4" width="18" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <rect x="3" y="13" width="18" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <circle cx="7" cy="7.5" r="0.9" fill="currentColor"/>
+      <circle cx="7" cy="16.5" r="0.9" fill="currentColor"/>
+    </symbol>
+    <symbol id="ic-file" viewBox="0 0 24 24">
+      <path d="M6,3H14L19,8V19A2,2 0,0 1,17 21H6A2,2 0,0 1,4 19V5A2,2 0,0 1,6 3ZM14,3V8H19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-copy" viewBox="0 0 24 24">
+      <rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <path d="M5,15H4A2,2 0,0 1,2 13V4A2,2 0,0 1,4 2H13A2,2 0,0 1,15 4V5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+  </defs>
+</svg>
+
+<header class="hero">
+  <div class="hero-top">
+    <div>
+      <div class="eyebrow">ROAMTTY · TERMINAL DOCK REDESIGN</div>
+      <h1>终端文件按钮合并 · UI 与交互设计预览</h1>
+      <p class="lead">将工具栏中分散的「上传」「下载」两个按钮归结为单个「文件」入口（保留「插入图片」一键贴图），并重新设计点击后的浏览、上传、下载与传输态反馈。下方三个手机框均可直接点击体验。</p>
+    </div>
+    <button class="theme-toggle" id="themeBtn" type="button">
+      <span id="themeIcon">☀</span>
+      <span id="themeLabel">浅色主题</span>
+    </button>
+  </div>
+</header>
+
+<div class="nav-wrap">
+  <nav>
+    <a href="#compare">长度对比</a>
+    <a href="#scheme-a" class="rec-nav">方案 A · 统一文件面板（推荐）</a>
+    <a href="#scheme-b">方案 B · 左侧轻浮层</a>
+    <a href="#scheme-c">方案 C · 分段切换抽屉</a>
+    <a href="#icons">图标与传输态</a>
+    <a href="#summary">选型对比</a>
+  </nav>
+</div>
+
+<main>
+  <!-- ========== 0. BEFORE / AFTER ========== -->
+  <section class="section" id="compare">
+    <div class="sec-head">
+      <h2>现状 vs 合并后 · 工具栏长度对比</h2>
+      <span class="badge-alt">减 1 格 · 省 48dp</span>
+    </div>
+    <p class="sec-desc">目前终端操作栏每格 48dp，完整态已达 8 格（384dp），弹出软键盘时极易贴顶或触发滚动。将「上传文件 + 下载文件」收口为一个「文件」按钮后，高度降为 7 格（336dp），且保留高频的「插入图片」一键直达。</p>
+
+    <div class="pill-row">
+      <div class="seg-ctrl" id="sessionTypeSeg">
+        <button type="button" class="on" data-session="agent">Agent 会话（含桌面 + 语音）</button>
+        <button type="button" data-session="shell">普通 Shell（含桌面 + 常用命令）</button>
+      </div>
+      <div class="seg-ctrl" id="orientSeg">
+        <button type="button" class="on" data-orient="portrait">竖屏单列</button>
+        <button type="button" data-orient="landscape">横屏双列</button>
+      </div>
+      <button type="button" class="action-chip" id="imeToggleBtn">模拟软键盘弹出</button>
+    </div>
+
+    <div class="compare-grid">
+      <div class="compare-card">
+        <div class="compare-head">
+          <span class="compare-title">现在 · 上传 / 下载拆成两格</span>
+          <span class="stat-pill" id="beforeStat">8 格 · 384dp</span>
+        </div>
+        <div class="mini-stage" id="beforeStage">
+          <pre class="mini-term-lines"><span class="ok">dev</span> ~/work/roamtty <span class="hi">(main)</span>
+$ ./gradlew :app:assembleDebug
+<span class="ok">BUILD SUCCESSFUL</span> in 14s
+
+<span class="cmd">app/build/outputs/apk/debug/</span>
+<span class="cmd">  roamtty-debug.apk  18.4 MB</span>
+
+dev:~/work/roamtty$ </pre>
+          <div class="ime-ghost" id="beforeIme">软键盘区域（约 310dp）— 384dp 操作栏几乎顶满视口</div>
+          <div class="dock-pill" id="beforeDock"></div>
+          <div class="dock-tag-note err-note" id="beforeTag" style="top:54%">上传 + 下载占 96dp</div>
+        </div>
+        <ul class="compare-foot">
+          <li>云上传与云下载外形几乎对称，单手盲点容易误触</li>
+          <li>点上传直接跳出 App 进系统选文件，看不到远端当前目录里已有文件</li>
+          <li>传输时弹阻塞式 AlertDialog，终端无法同时看日志</li>
+        </ul>
+      </div>
+
+      <div class="compare-card">
+        <div class="compare-head">
+          <span class="compare-title">合并后 · 单一「文件」入口</span>
+          <span class="stat-pill good" id="afterStat">7 格 · 336dp (-48dp)</span>
+        </div>
+        <div class="mini-stage" id="afterStage">
+          <pre class="mini-term-lines"><span class="ok">dev</span> ~/work/roamtty <span class="hi">(main)</span>
+$ ./gradlew :app:assembleDebug
+<span class="ok">BUILD SUCCESSFUL</span> in 14s
+
+<span class="cmd">app/build/outputs/apk/debug/</span>
+<span class="cmd">  roamtty-debug.apk  18.4 MB</span>
+
+dev:~/work/roamtty$ </pre>
+          <div class="ime-ghost" id="afterIme">软键盘区域（约 310dp）— 上下留白明显更松弛</div>
+          <div class="dock-pill" id="afterDock"></div>
+          <div class="dock-tag-note new-note" id="afterTag" style="top:52%">统一「文件」入口 · 48dp</div>
+        </div>
+        <ul class="compare-foot">
+          <li>操作栏缩短 48dp，视觉节奏更轻，横竖屏与键盘弹出态更从容</li>
+          <li>「插入图片」保留独立一格，保持 Agent 贴截图 1 步直达</li>
+          <li>按钮本身承载实时环形传输进度，传输不再阻塞终端</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 1. SCHEME A (RECOMMENDED) ========== -->
+  <section class="section" id="scheme-a">
+    <div class="sec-head">
+      <span class="badge-letter">A</span>
+      <h2>统一文件面板 · 当前目录优先</h2>
+      <span class="badge-rec">推荐方案</span>
+    </div>
+    <p class="sec-desc">核心思路：终端已经知道当前工作目录（<span class="mono">~/work/roamtty</span>），不再让用户先抽象区分“上传模式”还是“下载模式”。点「文件」直接打开当前目录面板——底部主操作栏随勾选状态自动变形：未选文件时直接「上传到此目录」，勾选文件后平滑变形为「下载 (N)」。</p>
+
+    <div class="pill-row">
+      <button type="button" class="action-chip primary-chip" id="aOpenBtn">点此展开 / 收起面板</button>
+      <button type="button" class="action-chip" id="aLongPressBtn">体验长按「文件」快捷上传</button>
+      <button type="button" class="action-chip" id="aResetBtn">重置演示状态</button>
+    </div>
+
+    <div class="showcase">
+      <div class="phone-wrap">
+        <div class="phone" id="phoneA">
+          <div class="statusbar"><span>20:48</span><span>5G · 92%</span></div>
+          <div class="ctx-ring" title="Agent Context Usage">34%</div>
+          <div class="top-notice" id="noticeA"><span class="n-dot"></span><span id="noticeAText">已完成</span></div>
+
+          <div class="term-canvas" id="termA">
+            <div><span class="ok">Claude</span> <span class="dim">~/work/roamtty</span></div>
+            <div class="dim">────────────────────────────────</div>
+            <div style="margin-top:6px"><span class="accent">❯</span> 打包 debug APK 并生成性能报告</div>
+            <div style="margin-top:6px"><span class="ok">✓</span> 已生成产物：</div>
+            <div>  <span class="path-link">roamtty-debug.apk</span> <span class="dim">(18.4 MB)</span></div>
+            <div>  <span class="path-link">perf-report.md</span> <span class="dim">(14.2 KB)</span></div>
+            <div>  <span class="path-link">trace-20261201.log</span> <span class="dim">(842 KB)</span></div>
+            <div id="termAExtra" style="margin-top:8px"></div>
+            <div style="margin-top:10px"><span class="accent">❯</span> <span class="cursor-block"></span></div>
+          </div>
+
+          <!-- Non-blocking Live Transfer Pill -->
+          <div class="live-transfer-pill" id="livePillA">
+            <div class="lt-top">
+              <span class="lt-name" id="livePillATitle">↑ 上传 design-spec.pdf</span>
+              <span class="lt-meta" id="livePillAMeta">0%</span>
+            </div>
+            <div class="lt-track"><div class="lt-fill" id="livePillAFill"></div></div>
+          </div>
+
+          <!-- Hint & Floating Dock -->
+          <div class="tap-hint-pill" id="hintA">点这里试试 →</div>
+          <div class="dock-pill" id="dockA">
+            <button class="dock-btn" type="button" title="收起">
+              <svg class="dock-countdown" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="2"/><circle cx="16" cy="16" r="14" fill="none" stroke="var(--primary)" stroke-width="2" stroke-dasharray="66 88" transform="rotate(-90 16 16)"/></svg>
+              <svg style="width:17px;height:17px"><use href="#ic-close"/></svg>
+            </button>
+            <button class="dock-btn" type="button" title="切换会话">
+              <svg><use href="#ic-sessions"/></svg>
+              <span class="dock-dot" style="background:var(--primary)"></span>
+            </button>
+            <button class="dock-btn" type="button" title="远程桌面"><svg><use href="#ic-desktop"/></svg></button>
+            <button class="dock-btn voice-live" type="button" title="语音通话中">
+              <svg><use href="#ic-phone"/></svg>
+              <span class="dock-dot" style="background:var(--ok)"></span>
+            </button>
+            <button class="dock-btn new-highlight" id="dockAFileBtn" type="button" title="文件（长按快捷上传）">
+              <svg class="state-ring-svg" id="dockARing" viewBox="0 0 34 34" style="opacity:0">
+                <circle cx="17" cy="17" r="15" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="2.2"/>
+                <circle id="dockARingArc" cx="17" cy="17" r="15" fill="none" stroke="var(--primary)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="94.2" stroke-dashoffset="94.2"/>
+              </svg>
+              <svg id="dockAFileIcon"><use href="#ic-folder"/></svg>
+            </button>
+            <button class="dock-btn" type="button" title="插入图片"><svg><use href="#ic-image"/></svg></button>
+            <button class="dock-btn" type="button" title="终端设置"><svg><use href="#ic-settings"/></svg></button>
+          </div>
+
+          <!-- Unified Files Bottom Sheet -->
+          <div class="sheet-scrim" id="scrimA"></div>
+          <div class="sheet" id="sheetA" role="dialog" aria-label="终端文件面板">
+            <div class="sheet-handle-wrap"><div class="sheet-handle"></div></div>
+
+            <!-- Top Bar -->
+            <div class="sheet-bar">
+              <button class="icon-btn" id="aBackBtn" type="button" title="上级目录"><svg><use href="#ic-chev-left"/></svg></button>
+              <div class="crumbs" id="aCrumbs"></div>
+              <button class="icon-btn" id="aSearchBtn" type="button" title="搜索文件"><svg><use href="#ic-search"/></svg></button>
+              <button class="icon-btn" id="aCloseBtn" type="button" title="关闭"><svg><use href="#ic-close"/></svg></button>
+            </div>
+            <div class="search-row" id="aSearchRow">
+              <div class="search-box">
+                <svg style="width:16px;height:16px;color:var(--on-var)"><use href="#ic-search"/></svg>
+                <input id="aSearchInput" type="text" placeholder="筛选当前目录文件名…">
+                <button type="button" id="aSearchClear" style="font-size:12px;color:var(--on-var)">清空</button>
+              </div>
+            </div>
+            <div class="sheet-divider"></div>
+
+            <!-- File List -->
+            <div class="file-list" id="aFileList"></div>
+
+            <!-- Adaptive Morphing Footer (Idle / Upload Confirm / Download Selection) -->
+            <div class="sheet-footer" id="aFooter"></div>
+
+            <!-- Full-Sheet File Quick Preview -->
+            <div class="preview-overlay" id="aPreview">
+              <div class="sheet-bar" style="padding-top:4px;">
+                <button class="icon-btn" id="aPreviewBack" type="button"><svg><use href="#ic-chev-left"/></svg></button>
+                <div class="file-text" style="padding:0 4px;">
+                  <div class="file-name" id="aPreviewName">perf-report.md</div>
+                  <div class="file-meta" id="aPreviewMeta">14.2 KB · 2 分钟前</div>
+                </div>
+              </div>
+              <div class="preview-body" id="aPreviewContent"></div>
+              <div class="preview-actions">
+                <button class="ghost-btn" id="aPreviewInsertBtn" type="button" style="flex:1">
+                  <svg style="width:15px;height:15px"><use href="#ic-copy"/></svg>
+                  <span>插入路径</span>
+                </button>
+                <button class="cta-btn" id="aPreviewDownloadBtn" type="button" style="flex:1">
+                  <svg><use href="#ic-download"/></svg>
+                  <span>下载此文件</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="info-col">
+        <div class="info-card">
+          <h3>交互流程（直接在左侧手机里点按体验）</h3>
+          <ol class="step-list">
+            <li><span class="step-dot">1</span><span><b>单点「文件」</b>：直接打开当前终端 <span class="mono">cwd</span> 列表，按修改时间倒序排列（刚生成的产物/日志排最前）。</span></li>
+            <li><span class="step-dot">2</span><span><b>极简底栏上传（1 个主按钮）</b>：未勾选时底栏只有一个干净的<b>「上传文件到 roamtty/」</b>；选完本机文件后，底栏原地变成紧凑文件条（可直接改名 + 单个清除 <span class="mono">×</span>）与唯一主按钮<b>「确认上传」</b>，上方目录依然可见且可随时点进子目录改目标位置。</span></li>
+            <li><span class="step-dot">3</span><span><b>批量下载（底栏按需变形）</b>：点任意文件右侧圆圈进入勾选态，底栏平滑切换为「已选 N 个 · 本地下载目录 + <b>下载 (N)</b>」；未勾选时不展示无关的下载目录项。</span></li>
+            <li><span class="step-dot">4</span><span><b>点行即预览 + 插路径</b>：未勾选时点文件本体打开全屏快速预览，支持一键下载或把远端路径插回终端输入区。</span></li>
+            <li><span class="step-dot">5</span><span><b>后台传输不遮屏</b>：开始上传/下载后可回到终端继续干活，Dock「文件」图标外圈实时走环形进度条，完成后顶部轻提示。</span></li>
+            <li><span class="step-dot">6</span><span><b>长按快径</b>：老手长按 Dock「文件」按钮，直接调起系统文件选择器并停在底部确认条（与「桌面」按钮单击小窗/长按全屏一致）。</span></li>
+          </ol>
+        </div>
+
+        <div class="info-card">
+          <h3>优势与工程复用</h3>
+          <ul class="pros-list">
+            <li><span class="p">＋</span><span>彻底统一上传和下载的心智模型：面向“当前目录”操作，不再割裂成两套面板</span></li>
+            <li><span class="p">＋</span><span>上传前可见目标目录里的现有文件，避免盲传和重名困扰</span></li>
+            <li><span class="p">＋</span><span>高度复用现有组件：<span class="mono">AppSheet</span>、<span class="mono">FileBrowserPathBar</span>、<span class="mono">RemoteFilePreview</span>、<span class="mono">DownloadDestination</span></span></li>
+            <li><span class="m">－</span><span>如果只想“立刻选本机文件上传”，单击入口多 1 步（由长按快捷上传补齐）</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 2. SCHEME B (ANCHORED POPOVER) ========== -->
+  <section class="section" id="scheme-b">
+    <div class="sec-head">
+      <span class="badge-letter" style="background:var(--surface-highest);color:var(--on)">B</span>
+      <h2>左侧轻浮层菜单 · 胶囊 Popover</h2>
+      <span class="badge-alt">改动最小 · 复用语音浮层视觉</span>
+    </div>
+    <p class="sec-desc">完全延续 Roamtty 刚落地的语音控制浮层（<span class="mono">VoiceCallPopoverCard</span>）设计语言：点工具栏「文件」按钮，在按钮左侧原点弹出紧凑卡片，呈现「上传」「下载」两个大点击块与当前路径，不遮挡终端画面。</p>
+
+    <div class="pill-row">
+      <button type="button" class="action-chip" id="bToggleBtn">点此展开 / 收起左侧浮层</button>
+    </div>
+
+    <div class="showcase">
+      <div class="phone-wrap">
+        <div class="phone" id="phoneB">
+          <div class="statusbar"><span>20:48</span><span>5G · 92%</span></div>
+          <div class="ctx-ring">34%</div>
+          <div class="top-notice" id="noticeB"><span class="n-dot"></span><span id="noticeBText">已触发</span></div>
+
+          <div class="term-canvas">
+            <div><span class="ok">Claude</span> <span class="dim">~/work/roamtty</span></div>
+            <div class="dim">────────────────────────────────</div>
+            <div style="margin-top:6px"><span class="accent">❯</span> git status -s</div>
+            <div><span class="ok">M</span>  app/src/main/kotlin/.../TerminalDock.kt</div>
+            <div><span class="ok">M</span>  app/src/main/kotlin/.../FileTransferUi.kt</div>
+            <div style="margin-top:10px"><span class="accent">❯</span> <span class="cursor-block"></span></div>
+          </div>
+
+          <div class="popover-backdrop" id="bBackdrop"></div>
+          <div class="file-popover" id="bPopover">
+            <div class="pop-head">
+              <span class="pop-title">文件传输</span>
+              <span class="pop-cwd mono">~/work/roamtty</span>
+            </div>
+            <div class="pop-grid">
+              <button class="pop-tile primary-tile" id="bUploadTile" type="button">
+                <svg><use href="#ic-upload"/></svg>
+                <span>上传文件</span>
+                <small>本机 → 远端</small>
+              </button>
+              <button class="pop-tile" id="bDownloadTile" type="button">
+                <svg><use href="#ic-download"/></svg>
+                <span>下载文件</span>
+                <small>远端 → 本机</small>
+              </button>
+            </div>
+            <button class="pop-foot" id="bBrowseBtn" type="button">
+              <span>浏览完整远端目录</span>
+              <svg style="width:14px;height:14px"><use href="#ic-chev-right"/></svg>
+            </button>
+          </div>
+
+          <div class="tap-hint-pill" id="hintB">点这里弹出 →</div>
+          <div class="dock-pill">
+            <button class="dock-btn" type="button"><svg style="width:17px;height:17px"><use href="#ic-close"/></svg></button>
+            <button class="dock-btn" type="button"><svg><use href="#ic-sessions"/></svg><span class="dock-dot" style="background:var(--primary)"></span></button>
+            <button class="dock-btn" type="button"><svg><use href="#ic-desktop"/></svg></button>
+            <button class="dock-btn voice-live" type="button"><svg><use href="#ic-phone"/></svg><span class="dock-dot" style="background:var(--ok)"></span></button>
+            <button class="dock-btn new-highlight" id="dockBFileBtn" type="button"><svg><use href="#ic-folder"/></svg></button>
+            <button class="dock-btn" type="button"><svg><use href="#ic-image"/></svg></button>
+            <button class="dock-btn" type="button"><svg><use href="#ic-settings"/></svg></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="info-col">
+        <div class="info-card">
+          <h3>交互特点</h3>
+          <ol class="step-list">
+            <li><span class="step-dot">1</span><span><b>原点锚定弹出</b>：从「文件」按钮左侧水平展开（<span class="mono">180ms ease-out</span>，<span class="mono">scale 0.94 → 1</span>），视觉与 <span class="mono">VoiceCallPopoverCard</span> 同源，弹出时自动暂停操作栏倒计时。</span></li>
+            <li><span class="step-dot">2</span><span><b>大拇指热区零移动</b>：「上传」「下载」两个大块按钮正好紧挨右手拇指位置，点完直接复用现有 <span class="mono">UploadFileSheet</span> / <span class="mono">DownloadFilesSheet</span>。</span></li>
+            <li><span class="step-dot">3</span><span><b>附带完整目录入口</b>：底部轻入口「浏览完整远端目录」可直跳 <span class="mono">RemoteFileBrowserPage</span>，补足终端内直接管理文件的缺失。</span></li>
+          </ol>
+        </div>
+
+        <div class="info-card">
+          <h3>优缺点</h3>
+          <ul class="pros-list">
+            <li><span class="p">＋</span><span>开发改动极小，几乎不动现有上传/下载逻辑和自动化测试</span></li>
+            <li><span class="p">＋</span><span>选择阶段不遮挡终端内容，老用户零学习成本</span></li>
+            <li><span class="m">－</span><span>上传与下载依然是两套割裂界面（上传时仍看不到远端目录里的文件）</span></li>
+            <li><span class="m">－</span><span>每次下载或上传都需要多点 1 下（工具栏 → 浮层 → 面板）</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 3. SCHEME C (SEGMENTED SHEET) ========== -->
+  <section class="section" id="scheme-c">
+    <div class="sec-head">
+      <span class="badge-letter" style="background:var(--surface-highest);color:var(--on)">C</span>
+      <h2>双标签文件抽屉 · 分段切换</h2>
+      <span class="badge-alt">语义直白 · 复用 SegmentedControl</span>
+    </div>
+    <p class="sec-desc">点「文件」弹出底部抽屉，顶部直接放 Roamtty 现有的分段控件「<b>下载文件 | 上传文件</b>」，两栏共享同一个远端目录路径：在「下载」栏进到子目录后切去「上传」，目标目录自动同步。</p>
+
+    <div class="pill-row">
+      <button type="button" class="action-chip" id="cOpenBtn">点此展开 / 收起抽屉</button>
+    </div>
+
+    <div class="showcase">
+      <div class="phone-wrap">
+        <div class="phone" id="phoneC">
+          <div class="statusbar"><span>20:48</span><span>5G · 92%</span></div>
+          <div class="ctx-ring">34%</div>
+          <div class="top-notice" id="noticeC"><span class="n-dot"></span><span id="noticeCText">已开始</span></div>
+
+          <div class="term-canvas">
+            <div><span class="ok">Claude</span> <span class="dim">~/work/roamtty</span></div>
+            <div class="dim">────────────────────────────────</div>
+            <div style="margin-top:6px"><span class="accent">❯</span> ls -lh dist/</div>
+            <div>-rw-r--r--  18.4M roamtty-v1.8.apk</div>
+            <div>-rw-r--r--  12.1K release-notes.md</div>
+            <div style="margin-top:10px"><span class="accent">❯</span> <span class="cursor-block"></span></div>
+          </div>
+
+          <div class="tap-hint-pill" id="hintC">点这里打开 →</div>
+          <div class="dock-pill">
+            <button class="dock-btn" type="button"><svg style="width:17px;height:17px"><use href="#ic-close"/></svg></button>
+            <button class="dock-btn" type="button"><svg><use href="#ic-sessions"/></svg><span class="dock-dot" style="background:var(--primary)"></span></button>
+            <button class="dock-btn" type="button"><svg><use href="#ic-desktop"/></svg></button>
+            <button class="dock-btn voice-live" type="button"><svg><use href="#ic-phone"/></svg><span class="dock-dot" style="background:var(--ok)"></span></button>
+            <button class="dock-btn new-highlight" id="dockCFileBtn" type="button"><svg><use href="#ic-folder"/></svg></button>
+            <button class="dock-btn" type="button"><svg><use href="#ic-image"/></svg></button>
+            <button class="dock-btn" type="button"><svg><use href="#ic-settings"/></svg></button>
+          </div>
+
+          <div class="sheet-scrim" id="scrimC"></div>
+          <div class="sheet" id="sheetC">
+            <div class="sheet-handle-wrap"><div class="sheet-handle"></div></div>
+            <div class="sheet-bar">
+              <button class="icon-btn" id="cBackBtn" type="button"><svg><use href="#ic-chev-left"/></svg></button>
+              <div class="crumbs" id="cCrumbs"></div>
+              <button class="icon-btn" id="cCloseBtn" type="button"><svg><use href="#ic-close"/></svg></button>
+            </div>
+            <div class="sheet-seg-wrap">
+              <div class="roam-seg" id="cSeg">
+                <div class="roam-seg-thumb"></div>
+                <button type="button" class="on" data-tab="down">下载文件</button>
+                <button type="button" data-tab="up">上传文件</button>
+              </div>
+            </div>
+            <div class="sheet-divider"></div>
+
+            <div class="file-list" id="cBody"></div>
+            <div class="sheet-footer" id="cFooter"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="info-col">
+        <div class="info-card">
+          <h3>交互特点</h3>
+          <ol class="step-list">
+            <li><span class="step-dot">1</span><span><b>显式双栏切换</b>：新用户打开抽屉第一眼就能看到「下载文件」和「上传文件」两个明确标签，零猜测成本。</span></li>
+            <li><span class="step-dot">2</span><span><b>路径上下文共享</b>：两个标签共用上方的面包屑路径，切换目录后左右切 Tab 不丢位置。</span></li>
+            <li><span class="step-dot">3</span><span><b>视觉完全合拍</b>：复用 <span class="mono">DesignSystem.kt</span> 里的 <span class="mono">SegmentedControl</span> 弹簧滑块组件。</span></li>
+          </ol>
+        </div>
+
+        <div class="info-card">
+          <h3>优缺点</h3>
+          <ul class="pros-list">
+            <li><span class="p">＋</span><span>上传与下载边界最清晰，几乎不需要学习成本</span></li>
+            <li><span class="p">＋</span><span>比方案 B 少一次浮层中转，切方向只需拨动顶部 Tab</span></li>
+            <li><span class="m">－</span><span>分段控件多占 48dp 纵向空间（横屏下列表可视行减少）</span></li>
+            <li><span class="m">－</span><span>本质上仍是同一目录，拆成两个 Tab 不如方案 A 的自适配底栏紧凑</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 4. ICONS & TRANSFER STATES ========== -->
+  <section class="section" id="icons">
+    <div class="sec-head">
+      <h2>工具栏图标候选 · 与实时传输态</h2>
+    </div>
+    <p class="sec-desc">Roamtty 工具栏图标统一为 22dp、1.8dp 描边、单色风格。下方以真实比例展示 3 个图标候选，以及合并后按钮在传输时的 4 种状态。</p>
+
+    <div class="lab-grid">
+      <div class="icon-card" style="border-color:color-mix(in srgb, var(--primary) 48%, transparent)">
+        <div class="icon-preview-slot">
+          <div class="icon-preview-pill"><svg><use href="#ic-folder"/></svg></div>
+        </div>
+        <div>
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px">
+            <strong>I1 · 经典文件夹</strong>
+            <span class="badge-rec">推荐</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--on-var)">直接复用 <span class="mono">ic_folder</span>。22dp 下线条最干净，和桌面/电话/图片描边密度完全一致。</div>
+        </div>
+      </div>
+
+      <div class="icon-card">
+        <div class="icon-preview-slot">
+          <div class="icon-preview-pill"><svg><use href="#ic-folder-transfer"/></svg></div>
+        </div>
+        <div>
+          <div style="margin-bottom:3px"><strong>I2 · 文件夹 + 双向箭头</strong></div>
+          <div style="font-size:12.5px;color:var(--on-var)">强调“上传/下载传输”，但 22dp 小尺寸下内部双箭头细节偏密。</div>
+        </div>
+      </div>
+
+      <div class="icon-card">
+        <div class="icon-preview-slot">
+          <div class="icon-preview-pill"><svg><use href="#ic-cloud-both"/></svg></div>
+        </div>
+        <div>
+          <div style="margin-bottom:3px"><strong>I3 · 云端双向传输</strong></div>
+          <div style="font-size:12.5px;color:var(--on-var)">延续老版双云图标记忆，但语义偏“云同步”，与目录浏览稍弱。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="state-stage">
+      <div class="state-demo-pill">
+        <div class="dock-btn" style="opacity:0.45"><svg><use href="#ic-desktop"/></svg></div>
+        <div class="dock-btn" id="stateDemoBtn">
+          <svg class="state-ring-svg" id="stateDemoRing" viewBox="0 0 34 34" style="opacity:0">
+            <circle cx="17" cy="17" r="15" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="2.2"/>
+            <circle id="stateDemoArc" cx="17" cy="17" r="15" fill="none" stroke="var(--primary)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="94.2" stroke-dashoffset="36"/>
+          </svg>
+          <svg id="stateDemoIcon"><use href="#ic-folder"/></svg>
+          <span class="dock-dot" id="stateDemoDot" style="display:none"></span>
+        </div>
+        <div class="dock-btn" style="opacity:0.45"><svg><use href="#ic-image"/></svg></div>
+      </div>
+
+      <div style="flex:1;min-width:220px;">
+        <div style="font-weight:650;font-size:14.5px;margin-bottom:8px;">按钮 4 种实时状态（点击切换预览）</div>
+        <div class="pill-row" id="stateSeg" style="margin-bottom:10px;">
+          <button type="button" class="action-chip primary-chip" data-st="idle">空闲</button>
+          <button type="button" class="action-chip" data-st="active">面板展开</button>
+          <button type="button" class="action-chip" data-st="running">传输中 62%</button>
+          <button type="button" class="action-chip" data-st="done">传输完成</button>
+          <button type="button" class="action-chip" data-st="error">传输失败</button>
+        </div>
+        <div id="stateExplain" style="font-size:13px;color:var(--on-var)">
+          空闲态：单色轮廓图标，与操作栏其余图标视觉重量一致，零干扰。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 5. SUMMARY ========== -->
+  <section class="section" id="summary">
+    <div class="sec-head">
+      <h2>三方案快速对比与建议</h2>
+    </div>
+    <div class="decision-grid">
+      <div class="decision-card featured">
+        <h3>方案 A · 统一文件面板 <span class="badge-rec">首选推荐</span></h3>
+        <p>把上传和下载收归到一个「当前目录」面板，底栏根据是否勾选自动在「上传 / 下载」间变形；长按按钮直达上传；支持文件预览与插路径。</p>
+        <div style="font-size:12px;color:var(--on-var)">体验跃升最大 · 真正解决上传盲选与双面板割裂</div>
+      </div>
+      <div class="decision-card">
+        <h3>方案 B · 左侧轻浮层</h3>
+        <p>点按钮在左侧弹出类似语音通话的紧凑双按钮卡片，分别进入现有上传/下载流，并补一个目录浏览入口。</p>
+        <div style="font-size:12px;color:var(--on-var)">改动最小 · 零迁移成本 · 保留现有双面板</div>
+      </div>
+      <div class="decision-card">
+        <h3>方案 C · 分段切换抽屉</h3>
+        <p>一个抽屉内用 SegmentedControl 显式区分「下载文件 / 上传文件」，两栏同步目录路径。</p>
+        <div style="font-size:12px;color:var(--on-var)">语义最直观 · 但头部多占一行高度</div>
+      </div>
+    </div>
+
+    <div class="pick-box">
+      <b>如何回复拍板：</b>直接告诉我方案组合即可，例如 <code>A + I1</code>（推荐：统一文件面板 + 经典文件夹图标），也可以微调细节，如 <code>A 去掉预览，点文件行直接勾选</code> 或 <code>把插入图片也收进方案 A</code>。
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  // ===== Theme Switcher =====
+  const root = document.documentElement;
+  const themeBtn = document.getElementById('themeBtn');
+  const themeIcon = document.getElementById('themeIcon');
+  const themeLabel = document.getElementById('themeLabel');
+  themeBtn.addEventListener('click', () => {
+    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    root.dataset.theme = next;
+    themeIcon.textContent = next === 'dark' ? '☀' : '☾';
+    themeLabel.textContent = next === 'dark' ? '浅色主题' : '深色主题';
+  });
+
+  // ===== Section 0: Dock Length Comparison =====
+  let sessionType = 'agent';
+  let orient = 'portrait';
+  let imeOn = false;
+
+  const beforeDock = document.getElementById('beforeDock');
+  const afterDock = document.getElementById('afterDock');
+  const beforeStage = document.getElementById('beforeStage');
+  const afterStage = document.getElementById('afterStage');
+  const beforeIme = document.getElementById('beforeIme');
+  const afterIme = document.getElementById('afterIme');
+  const beforeStat = document.getElementById('beforeStat');
+  const afterStat = document.getElementById('afterStat');
+  const beforeTag = document.getElementById('beforeTag');
+  const afterTag = document.getElementById('afterTag');
+
+  function makeDockItem(icon, cls = '', dotColor = '') {
+    return `<div class="dock-btn ${cls}"><svg><use href="#${icon}"/></svg>${dotColor ? `<span class="dock-dot" style="background:${dotColor}"></span>` : ''}</div>`;
+  }
+
+  function renderCompare() {
+    const isLand = orient === 'landscape' && !imeOn;
+    beforeStage.classList.toggle('landscape-stage', orient === 'landscape');
+    afterStage.classList.toggle('landscape-stage', orient === 'landscape');
+    beforeDock.classList.toggle('two-col', isLand);
+    afterDock.classList.toggle('two-col', isLand);
+    beforeIme.classList.toggle('show', imeOn);
+    afterIme.classList.toggle('show', imeOn);
+
+    const commonStart = [
+      makeDockItem('ic-close'),
+      makeDockItem('ic-sessions', '', 'var(--primary)'),
+      makeDockItem('ic-desktop'),
+    ];
+    const midBefore = sessionType === 'agent'
+      ? [makeDockItem('ic-phone', 'voice-live', 'var(--ok)'), makeDockItem('ic-cloud-up', 'old-highlight'), makeDockItem('ic-cloud-down', 'old-highlight'), makeDockItem('ic-image')]
+      : [makeDockItem('ic-cloud-up', 'old-highlight'), makeDockItem('ic-cloud-down', 'old-highlight'), makeDockItem('ic-image'), makeDockItem('ic-commands')];
+    const midAfter = sessionType === 'agent'
+      ? [makeDockItem('ic-phone', 'voice-live', 'var(--ok)'), makeDockItem('ic-folder', 'new-highlight'), makeDockItem('ic-image')]
+      : [makeDockItem('ic-folder', 'new-highlight'), makeDockItem('ic-image'), makeDockItem('ic-commands')];
+
+    beforeDock.innerHTML = [...commonStart, ...midBefore, makeDockItem('ic-settings')].join('');
+    afterDock.innerHTML = [...commonStart, ...midAfter, makeDockItem('ic-settings')].join('');
+
+    beforeStat.textContent = isLand ? '8 格 · 2×4 (192dp)' : '8 格 · 384dp';
+    afterStat.textContent = isLand ? '7 格 · 2×4 (-1 格)' : '7 格 · 336dp (-48dp)';
+    beforeTag.style.right = isLand ? '104px' : '60px';
+    afterTag.style.right = isLand ? '104px' : '60px';
+  }
+
+  document.getElementById('sessionTypeSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-session]');
+    if (!btn) return;
+    sessionType = btn.dataset.session;
+    e.currentTarget.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
+    renderCompare();
+  });
+  document.getElementById('orientSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-orient]');
+    if (!btn) return;
+    orient = btn.dataset.orient;
+    e.currentTarget.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
+    renderCompare();
+  });
+  document.getElementById('imeToggleBtn').addEventListener('click', (e) => {
+    imeOn = !imeOn;
+    e.currentTarget.classList.toggle('primary-chip', imeOn);
+    e.currentTarget.textContent = imeOn ? '收起模拟软键盘' : '模拟软键盘弹出';
+    renderCompare();
+  });
+  renderCompare();
+
+  // ===== Mock Remote File System (shared structure) =====
+  const initialFs = () => ({
+    '/home/dev/work/roamtty': [
+      { name: 'dist', dir: true, meta: '目录 · 3 项 · 刚刚' },
+      { name: 'docs', dir: true, meta: '目录 · 12 项 · 1 小时前' },
+      { name: 'roamtty-debug.apk', dir: false, ext: 'apk', bytes: 19293798, size: '18.4 MB', time: '2 分钟前', preview: '[Android APK 二进制包]\n包名: io.itermux.app.debug\n版本: 1.9.4-dev (61b55bec)\n大小: 18.4 MB\n\n支持直接下载到本机并安装。' },
+      { name: 'perf-report.md', dir: false, ext: 'md', bytes: 14540, size: '14.2 KB', time: '4 分钟前', preview: '# 语音低延迟基准报告\n\n- 平均端到端 RTT: 42 ms\n- Opus 帧长: 20 ms\n- 音频抖动缓冲: 1 帧\n- 结论: 已达到流畅全双工标准' },
+      { name: 'trace-20261201.log', dir: false, ext: 'code', bytes: 862208, size: '842 KB', time: '12 分钟前', preview: '20:41:02.118 I/VoiceConn: DSCP EF applied on UDP fd=84\n20:41:02.490 I/SftpChan: cwd=/home/dev/work/roamtty\n20:41:03.004 I/Transfer: ready (idle)' },
+      { name: 'screenshot-dock.png', dir: false, ext: 'img', bytes: 421888, size: '412 KB', time: '昨天', preview: '[PNG 图像 · 1080 × 2400 · 412 KB]\n\n终端操作栏截图预览占位\n可点击下方按钮下载或插入路径到终端。' },
+    ],
+    '/home/dev/work/roamtty/dist': [
+      { name: 'roamtty-v1.8.2-release.apk', dir: false, ext: 'apk', bytes: 16986931, size: '16.2 MB', time: '10 分钟前', preview: '[Release APK]\n版本: 1.8.2\nSHA256: 9f4a...c20b' },
+      { name: 'release-notes.md', dir: false, ext: 'md', bytes: 3240, size: '3.2 KB', time: '10 分钟前', preview: '• 终端操作栏上传下载整合为统一文件面板\n• 支持后台环形进度显示与文件快速预览' },
+      { name: 'checksums.txt', dir: false, ext: 'code', bytes: 512, size: '512 B', time: '10 分钟前', preview: '9f4a8210... roamtty-v1.8.2-release.apk' },
+    ],
+    '/home/dev/work/roamtty/docs': [
+      { name: 'ARCHITECTURE.md', dir: false, ext: 'md', bytes: 8160, size: '8.0 KB', time: '3 天前', preview: '# Roamtty Architecture\n\nSSH/Mosh + SFTP + Remote Desktop + Live Voice.' },
+      { name: 'USER_GUIDE.zh-CN.md', dir: false, ext: 'md', bytes: 5709, size: '5.6 KB', time: '3 天前', preview: '# 使用指南\n\n点击悬浮小精灵展开操作栏。' },
+    ],
+    '/home/dev/work': [
+      { name: 'roamtty', dir: true, meta: '目录 · 2 分钟前' },
+      { name: 'agentfly', dir: true, meta: '目录 · 昨天' },
+    ],
+    '/home/dev': [
+      { name: 'work', dir: true, meta: '目录 · 2 分钟前' },
+      { name: '.zshrc', dir: false, ext: 'code', bytes: 2150, size: '2.1 KB', time: '5 天前', preview: 'export EDITOR=nvim\nexport PATH="$HOME/.local/bin:$PATH"' },
+    ],
+  });
+
+  function formatBytes(b) {
+    if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+    if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+    return b + ' B';
+  }
+  function shortCwd(path) {
+    return path.replace(/^\/home\/dev/, '~') || '/';
+  }
+  function parentOf(path) {
+    const idx = path.lastIndexOf('/');
+    return idx <= 0 ? '/' : path.slice(0, idx);
+  }
+  function iconBadge(item) {
+    if (item.dir) return `<div class="file-icon dir"><svg><use href="#ic-folder"/></svg></div>`;
+    const map = { apk: ['apk', 'APK'], md: ['md', 'MD'], code: ['code', 'LOG'], img: ['img', 'IMG'], pdf: ['pdf', 'PDF'] };
+    const [cls, txt] = map[item.ext] || ['code', 'FILE'];
+    return `<div class="file-icon ${cls}">${txt}</div>`;
+  }
+
+  function showNotice(el, textEl, msg) {
+    textEl.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  // ===== SCHEME A: Unified Interactive Sheet =====
+  let fsA = initialFs();
+  let cwdA = '/home/dev/work/roamtty';
+  let selA = new Map();
+  let stagedUploadA = null;
+  let queryA = '';
+  let searchOpenA = false;
+  let sheetAOpen = false;
+  let destIdxA = 0;
+  const dests = ['Documents/Roamtty', 'Download', 'Documents/Work'];
+  let transferTimerA = null;
+
+  const sheetA = document.getElementById('sheetA');
+  const scrimA = document.getElementById('scrimA');
+  const hintA = document.getElementById('hintA');
+  const dockAFileBtn = document.getElementById('dockAFileBtn');
+  const aCrumbs = document.getElementById('aCrumbs');
+  const aBackBtn = document.getElementById('aBackBtn');
+  const aSearchBtn = document.getElementById('aSearchBtn');
+  const aSearchRow = document.getElementById('aSearchRow');
+  const aSearchInput = document.getElementById('aSearchInput');
+  const aFileList = document.getElementById('aFileList');
+  const aFooter = document.getElementById('aFooter');
+  const aPreview = document.getElementById('aPreview');
+  const noticeA = document.getElementById('noticeA');
+  const noticeAText = document.getElementById('noticeAText');
+  const livePillA = document.getElementById('livePillA');
+  const livePillATitle = document.getElementById('livePillATitle');
+  const livePillAMeta = document.getElementById('livePillAMeta');
+  const livePillAFill = document.getElementById('livePillAFill');
+  const dockARing = document.getElementById('dockARing');
+  const dockARingArc = document.getElementById('dockARingArc');
+  const dockAFileIcon = document.getElementById('dockAFileIcon');
+  const termAExtra = document.getElementById('termAExtra');
+  let previewItemA = null;
+
+  function folderShortName(path) {
+    const seg = path.split('/').filter(Boolean).pop();
+    return seg ? seg + '/' : '/';
+  }
+
+  function setSheetA(open) {
+    sheetAOpen = open;
+    sheetA.classList.toggle('open', open);
+    scrimA.classList.toggle('open', open);
+    dockAFileBtn.classList.toggle('active', open);
+    if (open) hintA.classList.add('hide');
+    if (!open) {
+      stagedUploadA = null;
+      aPreview.classList.remove('show');
+      renderA();
+    }
+  }
+
+  function renderCrumbs(el, path, onNav) {
+    const parts = path.split('/').filter(Boolean);
+    let html = `<button type="button" class="crumb ${parts.length === 0 ? 'current' : ''}" data-p="/home/dev"><svg style="width:14px;height:14px"><use href="#ic-server"/></svg>dev</button>`;
+    let acc = '';
+    parts.forEach((p, idx) => {
+      acc += '/' + p;
+      if (acc === '/home' || acc === '/home/dev') return;
+      const isLast = idx === parts.length - 1;
+      html += `<span class="crumb-sep">›</span><button type="button" class="crumb ${isLast ? 'current' : ''}" data-p="${acc}">${p}</button>`;
+    });
+    el.innerHTML = html;
+    el.scrollLeft = el.scrollWidth;
+    el.querySelectorAll('button[data-p]').forEach(btn => {
+      btn.addEventListener('click', () => onNav(btn.dataset.p));
+    });
+  }
+
+  function renderA() {
+    renderCrumbs(aCrumbs, cwdA, (p) => {
+      if (fsA[p]) { cwdA = p; queryA = ''; aSearchInput.value = ''; renderA(); }
+    });
+    aBackBtn.disabled = !fsA[parentOf(cwdA)];
+    const list = (fsA[cwdA] || []).filter(item => !queryA || item.name.toLowerCase().includes(queryA.toLowerCase()));
+    const dirs = list.filter(i => i.dir).length;
+    const files = list.length - dirs;
+    const summaryRight = stagedUploadA ? '可点目录切换上传位置' : '按时间最新 ↓';
+    let html = `<div class="dir-summary"><span>${dirs ? dirs + ' 个目录 · ' : ''}${files} 个文件</span><span>${summaryRight}</span></div>`;
+    if (!list.length) {
+      html += `<div style="padding:36px 16px;text-align:center;color:var(--on-var);font-size:13px;">没有匹配的文件</div>`;
+    } else {
+      list.forEach(item => {
+        const full = cwdA + '/' + item.name;
+        const checked = !stagedUploadA && selA.has(full);
+        const meta = item.dir ? item.meta : `${item.ext.toUpperCase()} · ${item.size} · ${item.time}`;
+        const dimFile = stagedUploadA && !item.dir ? 'style="opacity:0.55"' : '';
+        html += `<div class="file-row ${checked ? 'selected' : ''}" data-name="${item.name}" ${dimFile}>
+          <button class="file-main" type="button">
+            ${iconBadge(item)}
+            <div class="file-text">
+              <div class="file-name">${item.name}</div>
+              <div class="file-meta">${meta}</div>
+            </div>
+          </button>
+          ${item.dir
+            ? `<div class="chevron-cell"><svg style="width:18px;height:18px"><use href="#ic-chev-right"/></svg></div>`
+            : stagedUploadA
+              ? ''
+              : `<button class="check-hit" type="button" aria-label="选择 ${item.name}"><span class="check-circle"><svg><use href="#ic-check"/></svg></span></button>`}
+        </div>`;
+      });
+    }
+    aFileList.innerHTML = html;
+
+    aFileList.querySelectorAll('.file-row').forEach(row => {
+      const name = row.dataset.name;
+      const item = (fsA[cwdA] || []).find(i => i.name === name);
+      if (!item) return;
+      const full = cwdA + '/' + item.name;
+      row.querySelector('.file-main').addEventListener('click', () => {
+        if (item.dir) {
+          if (fsA[full]) { cwdA = full; queryA = ''; aSearchInput.value = ''; renderA(); }
+          return;
+        }
+        if (stagedUploadA) return;
+        if (selA.size > 0) {
+          toggleSelA(full, item);
+        } else {
+          openPreviewA(full, item);
+        }
+      });
+      const chk = row.querySelector('.check-hit');
+      if (chk) {
+        chk.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleSelA(full, item);
+        });
+      }
+    });
+
+    renderFooterA();
+  }
+
+  function toggleSelA(full, item) {
+    if (selA.has(full)) selA.delete(full);
+    else selA.set(full, item);
+    renderA();
+  }
+
+  function renderFooterA() {
+    aFooter.classList.toggle('staging-mode', Boolean(stagedUploadA));
+    const folderLabel = folderShortName(cwdA);
+
+    if (stagedUploadA) {
+      aFooter.innerHTML = `
+        <div class="upload-tray-file">
+          <div class="file-icon pdf" style="width:34px;height:34px;border-radius:10px;">PDF</div>
+          <div class="file-text">
+            <input class="upload-tray-input mono" id="aUploadNameInput" value="${stagedUploadA.name}" aria-label="保存文件名">
+            <div class="upload-tray-sub" id="aUploadTargetHint">${stagedUploadA.size} · 点文件名可改名 · 不覆盖同名</div>
+          </div>
+          <button class="icon-btn" id="aStagingClear" type="button" title="取消上传" style="width:34px;height:34px;">
+            <svg style="width:17px;height:17px"><use href="#ic-close"/></svg>
+          </button>
+        </div>
+        <button class="cta-btn full" id="aStagingConfirm" type="button">
+          <svg><use href="#ic-upload"/></svg>
+          <span>上传到 ${folderLabel}</span>
+        </button>`;
+      const nameInput = document.getElementById('aUploadNameInput');
+      const confirmBtn = document.getElementById('aStagingConfirm');
+      nameInput.addEventListener('input', () => {
+        stagedUploadA.name = nameInput.value;
+        confirmBtn.disabled = !nameInput.value.trim();
+      });
+      document.getElementById('aStagingClear').addEventListener('click', () => {
+        stagedUploadA = null;
+        renderA();
+      });
+      confirmBtn.addEventListener('click', () => {
+        const name = (stagedUploadA.name || '').trim() || 'design-spec-v2.pdf';
+        stagedUploadA = null;
+        setSheetA(false);
+        runSimulatedTransferA('up', `↑ 上传 ${name}`, `已上传到 ${shortCwd(cwdA)}/${name}`, () => {
+          if (!fsA[cwdA].some(i => i.name === name)) {
+            fsA[cwdA].unshift({ name, dir: false, ext: 'pdf', bytes: 2516582, size: '2.4 MB', time: '刚刚', preview: `[刚上传的文件]\n路径: ${cwdA}/${name}\n大小: 2.4 MB` });
+            renderA();
+          }
+        });
+      });
+      return;
+    }
+
+    const count = selA.size;
+    if (count === 0) {
+      aFooter.innerHTML = `
+        <button class="cta-btn full" id="aUploadBtn" type="button">
+          <svg><use href="#ic-upload"/></svg>
+          <span>上传文件到 ${folderLabel}</span>
+        </button>`;
+      document.getElementById('aUploadBtn').addEventListener('click', openUploadStagingA);
+    } else {
+      let total = 0;
+      selA.forEach(i => total += i.bytes || 0);
+      aFooter.innerHTML = `
+        <div class="footer-summary">
+          <span class="sel-info">已选 ${count} 个 · ${formatBytes(total)}</span>
+          <button class="clear-btn" id="aClearSelBtn" type="button">清空</button>
+        </div>
+        <div class="footer-row">
+          <button class="dest-btn" id="aDestBtn" type="button">
+            <svg><use href="#ic-folder"/></svg>
+            <span>${dests[destIdxA]}</span>
+            <svg style="width:14px;height:14px"><use href="#ic-chev-right"/></svg>
+          </button>
+          <button class="cta-btn" id="aDownloadBtn" type="button">
+            <svg><use href="#ic-download"/></svg>
+            <span>下载 (${count})</span>
+          </button>
+        </div>`;
+      document.getElementById('aClearSelBtn').addEventListener('click', () => { selA.clear(); renderA(); });
+      document.getElementById('aDestBtn').addEventListener('click', () => {
+        destIdxA = (destIdxA + 1) % dests.length;
+        renderFooterA();
+      });
+      document.getElementById('aDownloadBtn').addEventListener('click', () => {
+        const n = selA.size;
+        const firstName = [...selA.values()][0].name;
+        selA.clear();
+        renderA();
+        setSheetA(false);
+        runSimulatedTransferA('down', n > 1 ? `↓ 下载 ${n} 个文件` : `↓ 下载 ${firstName}`, `已下载 ${n} 个文件到 ${dests[destIdxA]}`);
+      });
+    }
+  }
+
+  function openUploadStagingA() {
+    selA.clear();
+    stagedUploadA = { name: 'design-spec-v2.pdf', size: '2.4 MB', ext: 'pdf' };
+    renderA();
+  }
+
+  function openPreviewA(full, item) {
+    previewItemA = { full, item };
+    document.getElementById('aPreviewName').textContent = item.name;
+    document.getElementById('aPreviewMeta').textContent = `${item.size} · ${item.time}`;
+    document.getElementById('aPreviewContent').textContent = item.preview || '';
+    aPreview.classList.add('show');
+  }
+  document.getElementById('aPreviewBack').addEventListener('click', () => aPreview.classList.remove('show'));
+  document.getElementById('aPreviewInsertBtn').addEventListener('click', () => {
+    if (!previewItemA) return;
+    const p = shortCwd(previewItemA.full);
+    termAExtra.innerHTML = `<span class="dim"># 已插入路径:</span> <span class="cyan">${p}</span>`;
+    aPreview.classList.remove('show');
+    setSheetA(false);
+    showNotice(noticeA, noticeAText, `已插入路径 ${p}`);
+  });
+  document.getElementById('aPreviewDownloadBtn').addEventListener('click', () => {
+    if (!previewItemA) return;
+    const name = previewItemA.item.name;
+    aPreview.classList.remove('show');
+    setSheetA(false);
+    runSimulatedTransferA('down', `↓ 下载 ${name}`, `已下载 ${name} 到 ${dests[destIdxA]}`);
+  });
+
+  function runSimulatedTransferA(dir, title, doneMsg, onDone) {
+    clearInterval(transferTimerA);
+    let pct = 0;
+    livePillATitle.textContent = title;
+    livePillAMeta.textContent = '0%';
+    livePillAFill.style.width = '0%';
+    livePillA.classList.add('show');
+    dockARing.style.opacity = '1';
+    dockARingArc.style.stroke = 'var(--primary)';
+    dockAFileIcon.style.color = 'var(--primary)';
+    dockAFileIcon.innerHTML = `<use href="#${dir === 'up' ? 'ic-upload' : 'ic-download'}"/>`;
+
+    transferTimerA = setInterval(() => {
+      pct = Math.min(100, pct + 14);
+      livePillAMeta.textContent = pct + '%';
+      livePillAFill.style.width = pct + '%';
+      dockARingArc.style.strokeDashoffset = (94.2 * (1 - pct / 100)).toFixed(1);
+      if (pct >= 100) {
+        clearInterval(transferTimerA);
+        dockARingArc.style.stroke = 'var(--ok)';
+        dockAFileIcon.style.color = 'var(--ok)';
+        dockAFileIcon.innerHTML = `<use href="#ic-check"/>`;
+        setTimeout(() => {
+          livePillA.classList.remove('show');
+          showNotice(noticeA, noticeAText, doneMsg);
+          if (onDone) onDone();
+        }, 260);
+        setTimeout(() => {
+          dockARing.style.opacity = '0';
+          dockAFileIcon.style.color = '';
+          dockAFileIcon.innerHTML = `<use href="#ic-folder"/>`;
+        }, 1600);
+      }
+    }, 150);
+  }
+
+  // Long press support on Dock A File button
+  let lpTimer = null;
+  let lpFired = false;
+  dockAFileBtn.addEventListener('pointerdown', () => {
+    lpFired = false;
+    lpTimer = setTimeout(() => {
+      lpFired = true;
+      setSheetA(true);
+      openUploadStagingA();
+      showNotice(noticeA, noticeAText, '长按快径：已直达上传当前目录');
+    }, 450);
+  });
+  dockAFileBtn.addEventListener('pointerup', () => clearTimeout(lpTimer));
+  dockAFileBtn.addEventListener('pointerleave', () => clearTimeout(lpTimer));
+  dockAFileBtn.addEventListener('click', () => {
+    if (lpFired) return;
+    setSheetA(!sheetAOpen);
+  });
+
+  scrimA.addEventListener('click', () => setSheetA(false));
+  document.getElementById('aCloseBtn').addEventListener('click', () => setSheetA(false));
+  aBackBtn.addEventListener('click', () => {
+    const p = parentOf(cwdA);
+    if (fsA[p]) { cwdA = p; queryA = ''; aSearchInput.value = ''; renderA(); }
+  });
+  aSearchBtn.addEventListener('click', () => {
+    searchOpenA = !searchOpenA;
+    aSearchBtn.classList.toggle('on', searchOpenA);
+    aSearchRow.classList.toggle('show', searchOpenA);
+    if (searchOpenA) aSearchInput.focus();
+    else { queryA = ''; aSearchInput.value = ''; renderA(); }
+  });
+  aSearchInput.addEventListener('input', () => { queryA = aSearchInput.value; renderA(); });
+  document.getElementById('aSearchClear').addEventListener('click', () => { queryA = ''; aSearchInput.value = ''; renderA(); });
+
+  document.getElementById('aOpenBtn').addEventListener('click', () => setSheetA(!sheetAOpen));
+  document.getElementById('aLongPressBtn').addEventListener('click', () => {
+    setSheetA(true);
+    openUploadStagingA();
+    showNotice(noticeA, noticeAText, '长按快径：直接上传到 ' + shortCwd(cwdA));
+  });
+  document.getElementById('aResetBtn').addEventListener('click', () => {
+    clearInterval(transferTimerA);
+    fsA = initialFs();
+    cwdA = '/home/dev/work/roamtty';
+    selA.clear();
+    stagedUploadA = null;
+    queryA = '';
+    searchOpenA = false;
+    aSearchBtn.classList.remove('on');
+    aSearchRow.classList.remove('show');
+    aSearchInput.value = '';
+    termAExtra.innerHTML = '';
+    livePillA.classList.remove('show');
+    dockARing.style.opacity = '0';
+    dockAFileIcon.style.color = '';
+    dockAFileIcon.innerHTML = `<use href="#ic-folder"/>`;
+    renderA();
+    setSheetA(true);
+  });
+
+  renderA();
+  // Open Sheet A by default on load? Let's leave dock visible for 1 glance, or open?
+  // Leaving Sheet A open initially lets mobile visitors immediately see the full redesigned UI, while also able to close & tap dock!
+  setTimeout(() => setSheetA(true), 220);
+
+  // ===== SCHEME B: Origin-Aware Popover =====
+  const bPopover = document.getElementById('bPopover');
+  const bBackdrop = document.getElementById('bBackdrop');
+  const dockBFileBtn = document.getElementById('dockBFileBtn');
+  const hintB = document.getElementById('hintB');
+  const noticeB = document.getElementById('noticeB');
+  const noticeBText = document.getElementById('noticeBText');
+  let bOpen = false;
+
+  function setB(open) {
+    bOpen = open;
+    bPopover.classList.toggle('open', open);
+    bBackdrop.classList.toggle('show', open);
+    dockBFileBtn.classList.toggle('active', open);
+    if (open) hintB.classList.add('hide');
+  }
+  dockBFileBtn.addEventListener('click', () => setB(!bOpen));
+  bBackdrop.addEventListener('click', () => setB(false));
+  document.getElementById('bToggleBtn').addEventListener('click', () => setB(!bOpen));
+  document.getElementById('bUploadTile').addEventListener('click', () => {
+    setB(false);
+    showNotice(noticeB, noticeBText, '打开系统文件选择器 → 进入上传目标目录面板');
+  });
+  document.getElementById('bDownloadTile').addEventListener('click', () => {
+    setB(false);
+    showNotice(noticeB, noticeBText, '打开当前目录 ~/work/roamtty 下载面板');
+  });
+  document.getElementById('bBrowseBtn').addEventListener('click', () => {
+    setB(false);
+    showNotice(noticeB, noticeBText, '跳转完整远端文件浏览器（~/work/roamtty）');
+  });
+  setTimeout(() => setB(true), 320);
+
+  // ===== SCHEME C: Segmented Sheet =====
+  const fsC = initialFs();
+  let cwdC = '/home/dev/work/roamtty';
+  let tabC = 'down';
+  let selC = new Set();
+  let stagedUploadC = false;
+  let cOpen = false;
+
+  const sheetC = document.getElementById('sheetC');
+  const scrimC = document.getElementById('scrimC');
+  const dockCFileBtn = document.getElementById('dockCFileBtn');
+  const hintC = document.getElementById('hintC');
+  const cCrumbs = document.getElementById('cCrumbs');
+  const cBackBtn = document.getElementById('cBackBtn');
+  const cSeg = document.getElementById('cSeg');
+  const cBody = document.getElementById('cBody');
+  const cFooter = document.getElementById('cFooter');
+  const noticeC = document.getElementById('noticeC');
+  const noticeCText = document.getElementById('noticeCText');
+
+  function setC(open) {
+    cOpen = open;
+    sheetC.classList.toggle('open', open);
+    scrimC.classList.toggle('open', open);
+    dockCFileBtn.classList.toggle('active', open);
+    if (open) hintC.classList.add('hide');
+  }
+
+  function renderC() {
+    renderCrumbs(cCrumbs, cwdC, (p) => { if (fsC[p]) { cwdC = p; renderC(); } });
+    cBackBtn.disabled = !fsC[parentOf(cwdC)];
+    cSeg.classList.toggle('right', tabC === 'up');
+    cSeg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === tabC));
+
+    if (tabC === 'down') {
+      const list = fsC[cwdC] || [];
+      cBody.innerHTML = list.map(item => {
+        const full = cwdC + '/' + item.name;
+        const checked = selC.has(full);
+        const meta = item.dir ? item.meta : `${item.size} · ${item.time}`;
+        return `<div class="file-row ${checked ? 'selected' : ''}" data-name="${item.name}">
+          <button class="file-main" type="button">
+            ${iconBadge(item)}
+            <div class="file-text">
+              <div class="file-name">${item.name}</div>
+              <div class="file-meta">${meta}</div>
+            </div>
+          </button>
+          ${item.dir
+            ? `<div class="chevron-cell"><svg style="width:18px;height:18px"><use href="#ic-chev-right"/></svg></div>`
+            : `<button class="check-hit" type="button"><span class="check-circle"><svg><use href="#ic-check"/></svg></span></button>`}
+        </div>`;
+      }).join('');
+      cBody.querySelectorAll('.file-row').forEach(row => {
+        const item = (fsC[cwdC] || []).find(i => i.name === row.dataset.name);
+        if (!item) return;
+        const full = cwdC + '/' + item.name;
+        row.addEventListener('click', () => {
+          if (item.dir) { if (fsC[full]) { cwdC = full; renderC(); } }
+          else { selC.has(full) ? selC.delete(full) : selC.add(full); renderC(); }
+        });
+      });
+      cFooter.innerHTML = `
+        <div class="footer-row">
+          <div style="flex:1;font-size:12.5px;color:var(--on-var)">${selC.size ? `已选 ${selC.size} 个文件` : '勾选需要下载的远端文件'}</div>
+          <button class="cta-btn" id="cDownConfirm" type="button" ${selC.size ? '' : 'disabled'}>
+            <svg><use href="#ic-download"/></svg><span>下载${selC.size ? ` (${selC.size})` : ''}</span>
+          </button>
+        </div>`;
+      document.getElementById('cDownConfirm').addEventListener('click', () => {
+        const n = selC.size;
+        selC.clear();
+        setC(false);
+        renderC();
+        showNotice(noticeC, noticeCText, `开始下载 ${n} 个文件到 Documents/Roamtty`);
+      });
+    } else {
+      const dirs = (fsC[cwdC] || []).filter(i => i.dir);
+      cBody.innerHTML = `
+        <div class="upload-drop-card" id="cPickFile">
+          <div class="upload-drop-icon"><svg style="width:22px;height:22px"><use href="#ic-upload"/></svg></div>
+          <div style="font-weight:650;font-size:14px;">${stagedUploadC ? '已选：design-spec-v2.pdf (2.4 MB)' : '选择本机文件'}</div>
+          <div style="font-size:12px;color:var(--on-var);margin-top:4px;">将上传到 <span class="mono">${shortCwd(cwdC)}/</span></div>
+        </div>
+        ${dirs.length ? `<div class="dir-summary"><span>或进入子目录作为上传目标</span></div>` + dirs.map(d => `
+          <div class="file-row" data-dir="${d.name}">
+            <button class="file-main" type="button">
+              ${iconBadge(d)}
+              <div class="file-text"><div class="file-name">${d.name}</div><div class="file-meta">${d.meta}</div></div>
+            </button>
+            <div class="chevron-cell"><svg style="width:18px;height:18px"><use href="#ic-chev-right"/></svg></div>
+          </div>`).join('') : ''}`;
+      document.getElementById('cPickFile').addEventListener('click', () => {
+        stagedUploadC = !stagedUploadC;
+        renderC();
+      });
+      cBody.querySelectorAll('[data-dir]').forEach(row => {
+        row.addEventListener('click', () => {
+          const next = cwdC + '/' + row.dataset.dir;
+          if (fsC[next]) { cwdC = next; renderC(); }
+        });
+      });
+      cFooter.innerHTML = `
+        <button class="cta-btn full" id="cUpConfirm" type="button" ${stagedUploadC ? '' : 'disabled'}>
+          <svg><use href="#ic-upload"/></svg>
+          <span>${stagedUploadC ? `上传到 ${shortCwd(cwdC)}/` : '请先点击上方选择本机文件'}</span>
+        </button>`;
+      document.getElementById('cUpConfirm').addEventListener('click', () => {
+        stagedUploadC = false;
+        setC(false);
+        renderC();
+        showNotice(noticeC, noticeCText, `正在上传 design-spec-v2.pdf → ${shortCwd(cwdC)}/`);
+      });
+    }
+  }
+
+  cSeg.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tab]');
+    if (!b) return;
+    tabC = b.dataset.tab;
+    renderC();
+  });
+  cBackBtn.addEventListener('click', () => { const p = parentOf(cwdC); if (fsC[p]) { cwdC = p; renderC(); } });
+  dockCFileBtn.addEventListener('click', () => setC(!cOpen));
+  scrimC.addEventListener('click', () => setC(false));
+  document.getElementById('cCloseBtn').addEventListener('click', () => setC(false));
+  document.getElementById('cOpenBtn').addEventListener('click', () => setC(!cOpen));
+  renderC();
+  setTimeout(() => setC(true), 420);
+
+  // ===== Section 4: Dock Button State Lab =====
+  const stateDemoBtn = document.getElementById('stateDemoBtn');
+  const stateDemoRing = document.getElementById('stateDemoRing');
+  const stateDemoArc = document.getElementById('stateDemoArc');
+  const stateDemoIcon = document.getElementById('stateDemoIcon');
+  const stateDemoDot = document.getElementById('stateDemoDot');
+  const stateExplain = document.getElementById('stateExplain');
+
+  const statesMeta = {
+    idle: {
+      bg: 'transparent', color: 'var(--on)', ring: false, dot: '', icon: 'ic-folder',
+      desc: '空闲态：单色轮廓图标，与操作栏其余图标视觉重量一致，零干扰。'
+    },
+    active: {
+      bg: 'var(--primary-wash)', color: 'var(--primary)', ring: false, dot: '', icon: 'ic-folder',
+      desc: '展开态：暖杏色图标 + 14% 柔和圆形底色，与语音/桌面激活态设计语言统一。'
+    },
+    running: {
+      bg: 'var(--primary-wash)', color: 'var(--primary)', ring: true, arcOffset: '35.8', ringColor: 'var(--primary)', dot: '', icon: 'ic-upload',
+      desc: '传输中（62%）：复用收起按钮的 2dp 环形描边实时走进度，中心切换为方向箭头，点按随时回看详情。'
+    },
+    done: {
+      bg: 'color-mix(in srgb, var(--ok) 16%, transparent)', color: 'var(--ok)', ring: true, arcOffset: '0', ringColor: 'var(--ok)', dot: '', icon: 'ic-check',
+      desc: '传输完成：绿圈与勾选图标轻闪 1.5 秒后自动回落空闲态，顶部配合轻提示。'
+    },
+    error: {
+      bg: 'color-mix(in srgb, var(--err) 16%, transparent)', color: 'var(--err)', ring: false, dot: 'var(--err)', icon: 'ic-folder',
+      desc: '传输失败：保留红点角标提示，点按后弹出失败明细与一键重试。'
+    }
+  };
+
+  document.getElementById('stateSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-st]');
+    if (!btn) return;
+    const cfg = statesMeta[btn.dataset.st];
+    e.currentTarget.querySelectorAll('button').forEach(b => b.classList.toggle('primary-chip', b === btn));
+    stateDemoBtn.style.background = cfg.bg;
+    stateDemoBtn.style.color = cfg.color;
+    stateDemoRing.style.opacity = cfg.ring ? '1' : '0';
+    if (cfg.ring) {
+      stateDemoArc.style.strokeDashoffset = cfg.arcOffset;
+      stateDemoArc.style.stroke = cfg.ringColor;
+    }
+    stateDemoIcon.innerHTML = `<use href="#${cfg.icon}"/>`;
+    stateDemoDot.style.display = cfg.dot ? 'block' : 'none';
+    if (cfg.dot) stateDemoDot.style.background = cfg.dot;
+    stateExplain.textContent = cfg.desc;
+  });
+})();
+</script>
+</body>
+</html>

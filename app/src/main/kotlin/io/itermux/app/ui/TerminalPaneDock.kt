@@ -111,8 +111,18 @@ internal fun TerminalPaneDock(pane: TerminalPaneState, availableHeight: Dp, land
                     },
                 )
             }
-            TerminalFileActions(enabled = connected && !transferStatus.running) { action ->
+            TerminalFileActions(
+                connected = connected,
+                transferStatus = transferStatus,
+                filesSheetOpen = session.transfers.downloadDialog || session.transfers.uploadUri != null,
+                onOpenStatus = {
+                    pane.hideKeyboard()
+                    pane.dismissDockMenus()
+                    session.transfers.statusDialogOpen = true
+                },
+            ) { action ->
                 pane.hideKeyboard()
+                pane.dismissDockMenus()
                 pane.fileAction = action
             }
             if (!isAgentSession) {

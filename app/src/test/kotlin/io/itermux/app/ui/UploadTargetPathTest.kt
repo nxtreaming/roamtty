@@ -1,6 +1,13 @@
 package io.itermux.app.ui
 
+import io.itermux.app.session.DownloadItem
+import io.itermux.app.session.DownloadPhase
+import io.itermux.app.session.TransferStatus
+import io.itermux.ssh.RemoteEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UploadTargetPathTest {
@@ -19,5 +26,48 @@ class UploadTargetPathTest {
 
     @Test fun localNamesNeverSelectAnotherDirectory() {
         assertEquals("a_b_c.txt", safeUploadName("a/b\\c.txt"))
+    }
+
+    @Test fun folderLabelsStayShortForButtons() {
+        assertEquals("roamtty/", uploadFolderLabel("/home/dev/work/roamtty"))
+        assertEquals("roamtty/", uploadFolderLabel("/home/dev/work/roamtty/"))
+        assertEquals("upload/", uploadFolderLabel("e2e/upload"))
+        assertEquals("/", uploadFolderLabel("/"))
+        assertEquals("", uploadFolderLabel("   "))
+    }
+
+    @Test fun nameConflictMatchesEntriesInCurrentFolderOnly() {
+        val entries = listOf(
+            RemoteEntry("report.pdf", isDirectory = false, size = 100),
+            RemoteEntry(".env", isDirectory = false, size = 12),
+            RemoteEntry("dist", isDirectory = true, size = 0),
+        )
+        assertTrue(hasUploadNameConflict(entries, "report.pdf"))
+        assertTrue(hasUploadNameConflict(entries, " .env "))
+        assertTrue(hasUploadNameConflict(entries, "dist"))
+        assertFalse(hasUploadNameConflict(entries, "report-v2.pdf"))
+        assertFalse(hasUploadNameConflict(entries, "sub/report.pdf"))
+        assertFalse(hasUploadNameConflict(entries, "/tmp/report.pdf"))
+        assertFalse(hasUploadNameConflict(entries, "~/report.pdf"))
+        assertFalse(hasUploadNameConflict(entries, "   "))
+    }
+
+    @Test fun progressFractionReflectsSingleAndMultiFileTransfers() {
+        assertNull(transferProgressFraction(TransferStatus(running = false, bytes = 50, total = 100)))
+        assertNull(transferProgressFraction(TransferStatus(running = true, bytes = 50, total = -1)))
+        assertEquals(0.5f, transferProgressFraction(TransferStatus(running = true, bytes = 512, total = 1024))!!, 0.001f)
+        assertEquals(1f, transferProgressFraction(TransferStatus(running = true, bytes = 0, total = 0))!!, 0.001f)
+
+        val multi = TransferStatus(
+            running = true,
+            bytes = 250,
+            total = 500,
+            downloads = listOf(
+                DownloadItem("/a", total = 100, phase = DownloadPhase.COMPLETE),
+                DownloadItem("/b", total = 500, phase = DownloadPhase.RUNNING),
+                DownloadItem("/c", total = 100, phase = DownloadPhase.WAITING),
+            ),
+        )
+        assertEquals(0.5f, transferProgressFraction(multi)!!, 0.001f)
     }
 }

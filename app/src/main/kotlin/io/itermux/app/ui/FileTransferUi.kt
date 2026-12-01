@@ -1,39 +1,46 @@
 package io.itermux.app.ui
 
-import io.itermux.app.tr
-import io.itermux.app.trf
-
-import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.itermux.app.R
+import io.itermux.app.session.DownloadPhase
 import io.itermux.app.session.ImageOutcome
 import io.itermux.app.session.TerminalConnection
-import io.itermux.ssh.Phase
+import io.itermux.app.session.TransferStatus
+import io.itermux.app.tr
+import io.itermux.app.trf
 import io.itermux.ssh.RemoteDirectory
 import io.itermux.ssh.formatRemoteMtime
 import io.itermux.ssh.formatRemoteSize
@@ -41,7 +48,7 @@ import io.itermux.ssh.joinRemotePath
 import io.itermux.ssh.parentRemotePath
 import kotlinx.coroutines.CancellationException
 
-internal enum class FileAction { UPLOAD, DOWNLOAD, SELECT_IMAGE }
+internal enum class FileAction { FILES, UPLOAD, SELECT_IMAGE }
 
 @Composable
 internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, onInsertPath: ((String) -> Unit)? = null,
@@ -61,7 +68,10 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
             transfer.uploadSize = size
             transfer.uploadPath = safeUploadName(transfer.uploadName)
             transfer.uploadDirectory = null
+            transfer.selectedDownloads = emptyList()
             transfer.uploadUri = uri
+            // Keep the folder the user already browsed to; only resolve cwd when opened via long-press quick upload.
+            if (!transfer.downloadDialog) session.openTerminalDownloads()
         }
     }
     // Independent of OpenDocument upload: Photo Picker / gallery images only, several at once.
@@ -71,8 +81,8 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
     }
     LaunchedEffect(action) {
         when (action) {
+            FileAction.FILES -> { onConsumed(); session.openTerminalDownloads() }
             FileAction.UPLOAD -> { onConsumed(); uploadPicker.launch(arrayOf("*/*")) }
-            FileAction.DOWNLOAD -> { onConsumed(); session.openTerminalDownloads() }
             FileAction.SELECT_IMAGE -> {
                 onConsumed()
                 imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -80,9 +90,26 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
             null -> Unit
         }
     }
+    // Direct upload staging (e.g., long-press or test harness setting uploadUri) opens inside the unified sheet.
+    LaunchedEffect(transfer.uploadUri) {
+        if (transfer.uploadUri != null && !transfer.downloadDialog) {
+            val presetDir = transfer.uploadDirectory
+            if (presetDir != null) {
+                transfer.downloadDirectory = presetDir
+                transfer.downloadDialog = true
+            } else {
+                session.openTerminalDownloads()
+            }
+        }
+    }
 
-    transfer.uploadUri?.let { uri -> UploadFileSheet(session, uri) }
-    DownloadFilesUi(session, downloads)
+    DownloadFilesUi(
+        session = session,
+        actions = downloads,
+        onPickUpload = { uploadPicker.launch(arrayOf("*/*")) },
+        onInsertPath = onInsertPath,
+    )
+
     // Paths the prompt refused go into the editor as soon as the batch ends, so no image is lost.
     val imagesFinished = status.imageTotal > 0 && !status.running && status.result != null
     LaunchedEffect(imagesFinished, status.editorPaths) {
@@ -91,19 +118,136 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
     // Everything already in the prompt needs no dialog, only a short confirmation; a cancel closes quietly.
     val allInserted = status.images.size == status.imageTotal && status.images.all { it.outcome == ImageOutcome.INSERTED }
     val quiet = imagesFinished && (status.cancelled || allInserted)
-    // The keyboard owns the bottom of the screen, so the confirmation drops in from the top.
-    var insertedNotice by remember { mutableStateOf<String?>(null) }
+    // The keyboard owns the bottom of the screen, so confirmations drop in from the top.
+    var topNotice by remember { mutableStateOf<String?>(null) }
+    var dismissTransferAfterNotice by remember { mutableStateOf(false) }
     LaunchedEffect(quiet) {
         if (!quiet) return@LaunchedEffect
-        if (!status.cancelled) insertedNotice = trf("已插入 %d 张图片", status.imageTotal)
+        if (!status.cancelled) topNotice = trf("已插入 %d 张图片", status.imageTotal)
+        dismissTransferAfterNotice = false
         transfer.dismiss()
     }
-    insertedNotice?.let { TopNotice(it) { insertedNotice = null } }
+
+    // Non-blocking terminal file transfer lifecycle: progress floats quietly; success shows a top notice; failures open details.
+    LaunchedEffect(status.running) { if (status.running) dismissTransferAfterNotice = false }
+    val fileTransferFinished = status.imageTotal == 0 && !status.running && status.result != null
+    LaunchedEffect(fileTransferFinished, status.succeeded, status.cancelled, status.result) {
+        if (!fileTransferFinished) return@LaunchedEffect
+        when {
+            status.cancelled -> {
+                topNotice = tr("传输已取消")
+                dismissTransferAfterNotice = true
+            }
+            status.succeeded == true && !transfer.statusDialogOpen -> {
+                topNotice = transferCompletionMessage(status)
+                dismissTransferAfterNotice = true
+            }
+            status.succeeded == false -> {
+                transfer.statusDialogOpen = true
+            }
+        }
+    }
+
+    topNotice?.let { message ->
+        TopNotice(message) {
+            topNotice = null
+            if (dismissTransferAfterNotice) {
+                dismissTransferAfterNotice = false
+                transfer.dismiss()
+            }
+        }
+    }
+
     if (status.imageTotal > 0) {
         if (status.running || (imagesFinished && !quiet))
             ImageInsertDialog(status, onCancel = transfer::cancel, onDismiss = transfer::dismiss)
-    } else if (status.running || status.result != null) TransferStatusDialog(status,
-        onCancel = transfer::cancel, onDismiss = transfer::dismiss)
+    } else if (status.running && !transfer.statusDialogOpen) {
+        TerminalTransferPill(status) { transfer.statusDialogOpen = true }
+    } else if (transfer.statusDialogOpen && (status.running || status.result != null)) {
+        TransferStatusDialog(
+            status = status,
+            onCancel = transfer::cancel,
+            onDismiss = transfer::dismiss,
+            onBackground = { transfer.statusDialogOpen = false },
+        )
+    }
+}
+
+private fun transferCompletionMessage(status: TransferStatus): String {
+    val downloads = status.downloads
+    return when {
+        downloads.size > 1 -> trf("已下载 %d 个文件", downloads.count { it.phase == DownloadPhase.COMPLETE })
+        downloads.size == 1 -> trf("已下载 %s", downloads.single().name)
+        status.isUpload -> trf("已上传 %s", status.fileName.ifBlank { status.name })
+        else -> status.result ?: tr("传输完成")
+    }
+}
+
+/** Compact non-blocking progress pill floating near the bottom of the terminal; tap to expand details or cancel. */
+@Composable
+private fun TerminalTransferPill(status: TransferStatus, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val bottomInset = WindowInsets.ime.union(WindowInsets.navigationBars).getBottom(density) + with(density) { 16.dp.roundToPx() }
+    val fraction = transferProgressFraction(status)
+    val title = when {
+        status.downloads.size > 1 -> {
+            val done = status.downloads.count { it.phase == DownloadPhase.COMPLETE || it.phase == DownloadPhase.FAILED }
+            trf("正在下载 %d/%d", (done + 1).coerceAtMost(status.downloads.size), status.downloads.size)
+        }
+        status.downloads.size == 1 -> trf("下载 %s", status.downloads.single().name)
+        else -> status.name
+    }
+    val meta = buildList {
+        if (fraction != null) add("${(fraction * 100).toInt()}%")
+        if (status.bytesPerSecond > 0) add("${formatRemoteSize(status.bytesPerSecond.toLong())}/s")
+    }.joinToString(" · ").ifEmpty { tr("正在传输…") }
+
+    val position = remember(bottomInset) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+                popupContentSize: IntSize) = IntOffset(
+                x = ((windowSize.width - popupContentSize.width) / 2).coerceAtLeast(0),
+                y = (windowSize.height - bottomInset - popupContentSize.height).coerceAtLeast(0),
+            )
+        }
+    }
+    Popup(popupPositionProvider = position, properties = PopupProperties(focusable = false)) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.surface.copy(alpha = 0.95f),
+            border = BorderStroke(1.dp, colors.onSurface.copy(alpha = 0.09f)),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .widthIn(min = 220.dp, max = 320.dp)
+                .padding(horizontal = 16.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .testTag("terminal-transfer-pill"),
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        painterResource(if (status.isUpload) R.drawable.ic_upload else R.drawable.ic_download),
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(meta, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace,
+                        color = colors.primary, maxLines = 1)
+                }
+                Spacer(Modifier.height(7.dp))
+                val bar = Modifier.fillMaxWidth().height(4.dp)
+                if (fraction != null) {
+                    LinearProgressIndicator(progress = { fraction }, modifier = bar, strokeCap = StrokeCap.Round,
+                        gapSize = 0.dp, drawStopIndicator = {})
+                } else {
+                    LinearProgressIndicator(modifier = bar, strokeCap = StrokeCap.Round, gapSize = 0.dp)
+                }
+            }
+        }
+    }
 }
 
 /** The Photo Picker's selection cap for one insert. */
@@ -121,98 +265,6 @@ internal fun uploadTargetPath(directory: String, name: String): String {
         value.startsWith("~/") -> value.removePrefix("~/")
         directory.isEmpty() -> value
         else -> joinRemotePath(directory, value)
-    }
-}
-
-/** Pick a target directory first, then confirm the name: the same shape as the download sheet. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun UploadFileSheet(session: TerminalConnection, uri: Uri) {
-    val context = LocalContext.current
-    val transfer = session.transfers
-    val connection by session.state.collectAsStateWithLifecycle()
-    val status by transfer.status.collectAsStateWithLifecycle()
-    val compact = isLandscape()
-    fun dismiss() { transfer.uploadUri = null }
-    LaunchedEffect(uri) {
-        // Start where the terminal is, like downloads; fall back to the SFTP home.
-        if (transfer.uploadDirectory == null) transfer.uploadDirectory = try {
-            session.currentWorkingDirectory().orEmpty()
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
-    }
-    AppSheet(::dismiss) {
-        val focus = LocalFocusManager.current
-        val keyboard = LocalSoftwareKeyboardController.current
-        val editingCompact = compact && WindowInsets.isImeVisible
-        val directory = transfer.uploadDirectory
-        val target = uploadTargetPath(directory.orEmpty(), transfer.uploadPath)
-        val enabled = connection.phase == Phase.CONNECTED && !status.running
-        fun upload() {
-            if (!enabled || target.isBlank() || directory == null) return
-            focus.clearFocus(force = true)
-            keyboard?.hide()
-            transfer.uploadPath = target
-            transfer.uploadUri = null
-            transfer.upload(context, session, uri, target, transfer.uploadName, transfer.uploadSize)
-        }
-        if (!editingCompact) {
-            SheetHeader(tr("上传文件"), onDismiss = ::dismiss)
-            UploadSourceCard(transfer.uploadName, transfer.uploadSize,
-                Modifier.padding(horizontal = 24.dp).padding(bottom = 16.dp))
-            Text(tr("上传到"), style = MaterialTheme.typography.sectionHeader,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp))
-        }
-        RemoteDirectoryPicker(session, directory, onDirectoryChange = { transfer.uploadDirectory = it },
-            modifier = Modifier.fillMaxWidth().weight(1f), compact = editingCompact)
-        Surface(shadowElevation = 4.dp, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-            val nameField: @Composable (Modifier) -> Unit = { modifier ->
-                OutlinedTextField(transfer.uploadPath, { transfer.uploadPath = it }, label = { Text(tr("文件名")) },
-                    singleLine = true, shape = MaterialTheme.shapes.medium,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus(force = true); keyboard?.hide() }),
-                    modifier = modifier.testTag("upload-remote-path"))
-            }
-            val confirm: @Composable (Modifier) -> Unit = { modifier ->
-                Button(onClick = ::upload, enabled = enabled && directory != null && target.isNotBlank(),
-                    modifier = modifier.heightIn(min = 48.dp).testTag("upload-confirm")) {
-                    Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(tr("上传"))
-                }
-            }
-            if (compact) Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                nameField(Modifier.weight(1f))
-                confirm(Modifier)
-            } else Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)) {
-                nameField(Modifier.fillMaxWidth())
-                Text(if (target.isBlank()) tr("请输入文件名") else trf("将保存为 %s · 不会覆盖同名文件", target),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = if (target.isBlank()) null else FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 12.dp, start = 4.dp).testTag("upload-target"))
-                confirm(Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
-
-/** The local file being sent: what it is matters more than where it will go. */
-@Composable
-private fun UploadSourceCard(name: String, size: Long, modifier: Modifier = Modifier) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.dialogPanel) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.size(48.dp)) {
-                Box(contentAlignment = Alignment.Center) { RemoteFileIcon(name, size = 28.dp) }
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("upload-source-name"))
-                Text(listOf(tr("本机文件"), formatRemoteSize(size)).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
 }
 

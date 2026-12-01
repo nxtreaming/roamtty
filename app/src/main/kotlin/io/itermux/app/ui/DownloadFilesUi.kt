@@ -1,12 +1,17 @@
 package io.itermux.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -14,49 +19,111 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.itermux.app.R
-import io.itermux.app.tr
-import io.itermux.app.trf
 import io.itermux.app.session.DownloadItem
 import io.itermux.app.session.TerminalConnection
+import io.itermux.app.tr
+import io.itermux.app.trf
 import io.itermux.ssh.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.Stable
+
+/** Short folder display suffix for upload buttons, e.g. `/home/dev/roamtty` → `roamtty/`, `/` → `/`, `""` → `""`. */
+internal fun uploadFolderLabel(path: String): String {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed == "/") return "/"
+    val segment = trimmed.trimEnd('/').substringAfterLast('/')
+    return if (segment.isEmpty()) "/" else "$segment/"
+}
+
+/** Whether [fileName] collides with an existing entry in [entries] when uploaded as a bare name into that folder. */
+internal fun hasUploadNameConflict(entries: List<RemoteEntry>, fileName: String): Boolean {
+    val value = fileName.trim()
+    if (value.isEmpty() || value.contains('/') || value.startsWith("~/")) return false
+    return entries.any { it.name == value }
+}
 
 @Composable
-internal fun DownloadFilesUi(session: TerminalConnection, actions: DownloadActions = rememberDownloadActions(session)) {
+internal fun DownloadFilesUi(
+    session: TerminalConnection,
+    actions: DownloadActions = rememberDownloadActions(session),
+    onPickUpload: (() -> Unit)? = null,
+    onInsertPath: ((String) -> Unit)? = null,
+) {
     val transfer = session.transfers
     val connection by session.state.collectAsStateWithLifecycle()
     val status by transfer.status.collectAsStateWithLifecycle()
-    if (transfer.downloadDialog) DownloadFilesSheet(session,
-        enabled = connection.phase == Phase.CONNECTED && !status.running && !actions.busy,
-        DownloadSheetActions(actions.directoryLabel, canChangeDirectory = !actions.busy, actions.changeDirectory,
-            onDismiss = transfer::dismissDownloads,
+    val connected = connection.phase == Phase.CONNECTED
+    var previewPath by rememberSaveable(session.id) { mutableStateOf<String?>(null) }
+
+    if (transfer.downloadDialog) DownloadFilesSheet(
+        session = session,
+        enabled = connected && !status.running && !actions.busy,
+        actions = DownloadSheetActions(
+            directoryLabel = actions.directoryLabel,
+            canChangeDirectory = !actions.busy,
+            onChangeDirectory = actions.changeDirectory,
+            onDismiss = {
+                previewPath = null
+                transfer.uploadUri = null
+                transfer.dismissDownloads()
+            },
             onDownload = { actions.start(transfer.selectedDownloads.toList(), false) },
-            onSaveAs = { actions.start(transfer.selectedDownloads.toList(), true) }))
+            onSaveAs = { actions.start(transfer.selectedDownloads.toList(), true) },
+            onPickUpload = onPickUpload,
+            onPreview = if (onPickUpload != null) { path -> previewPath = path } else null,
+        ),
+    )
+
+    previewPath?.let { path ->
+        RemoteFilePreview(
+            session = session,
+            path = path,
+            connected = connected,
+            canDownload = connected && !status.running && !actions.busy,
+            onDownload = {
+                previewPath = null
+                transfer.dismissDownloads()
+                actions.start(listOf(DownloadItem(path)), false)
+            },
+            onDismiss = { previewPath = null },
+            onInsertPath = onInsertPath?.let { insert ->
+                {
+                    previewPath = null
+                    transfer.dismissDownloads()
+                    insert(path)
+                }
+            },
+        )
+    }
 }
 
 /** A listed entry: its full path, the entry, and how well its name matches the search (lower is better). */
 private typealias FoundEntry = Triple<String, RemoteEntry, Int>
 
-/** What the download sheet's user is doing: where they look, what they search for, and what came back. */
+/** What the sheet's user is doing: where they look, what they search for, and what came back. */
 @Stable
 private class DownloadSheetState(val session: TerminalConnection, query: MutableState<String>,
     searchExpanded: MutableState<Boolean>, selectedOnly: MutableState<Boolean>) {
@@ -88,13 +155,24 @@ private class DownloadSheetState(val session: TerminalConnection, query: Mutable
     }
 }
 
-/** How the sheet ends: where the files go and what starts the download. */
-private class DownloadSheetActions(val directoryLabel: String, val canChangeDirectory: Boolean, val onChangeDirectory: () -> Unit,
-    val onDismiss: () -> Unit, val onDownload: () -> Unit, val onSaveAs: () -> Unit)
+/** How the sheet acts: local destination, download/save-as, and optional unified terminal upload/preview callbacks. */
+private class DownloadSheetActions(
+    val directoryLabel: String,
+    val canChangeDirectory: Boolean,
+    val onChangeDirectory: () -> Unit,
+    val onDismiss: () -> Unit,
+    val onDownload: () -> Unit,
+    val onSaveAs: () -> Unit,
+    val onPickUpload: (() -> Unit)? = null,
+    val onPreview: ((String) -> Unit)? = null,
+) {
+    val unified: Boolean get() = onPickUpload != null
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadFilesSheet(session: TerminalConnection, enabled: Boolean, actions: DownloadSheetActions) {
+    val context = LocalContext.current
     val query = rememberSaveable { mutableStateOf("") }
     val searchExpanded = rememberSaveable { mutableStateOf(false) }
     val selectedOnly = rememberSaveable { mutableStateOf(false) }
@@ -102,36 +180,74 @@ private fun DownloadFilesSheet(session: TerminalConnection, enabled: Boolean, ac
     val transfer = session.transfers
     val options = rememberRemoteFileOptions()
     val listState = rememberLazyListState()
-    val search = remember(transfer.downloadDirectory, sheet.query, sheet.selectedOnly) {
-        remotePathSearch(transfer.downloadDirectory, if (sheet.selectedOnly) "" else sheet.query)
+    val uploadUri = if (actions.unified) transfer.uploadUri else null
+    val uploadStaged = uploadUri != null
+    val effectiveSelectedOnly = sheet.selectedOnly && !uploadStaged
+    val search = remember(transfer.downloadDirectory, sheet.query, effectiveSelectedOnly) {
+        remotePathSearch(transfer.downloadDirectory, if (effectiveSelectedOnly) "" else sheet.query)
     }
-    val prefix = if (sheet.selectedOnly) "" else sheet.query.substring(0, sheet.query.lastIndexOf('/') + 1)
+    val prefix = if (effectiveSelectedOnly) "" else sheet.query.substring(0, sheet.query.lastIndexOf('/') + 1)
     LoadDownloadListing(sheet, prefix, options.showHiddenFiles, enabled)
     val listing = sheet.listing
     val currentPath = listing?.directories?.singleOrNull()?.path ?: listing?.basePath ?: search.directory
     val entries = remember(listing, options.showHiddenFiles, search.name) {
         foundEntries(listing, options.showHiddenFiles, search.name)
     }
-    LaunchedEffect(currentPath, sheet.query, sheet.selectedOnly, options.showHiddenFiles) { listState.scrollToItem(0) }
-    AppSheet(actions.onDismiss) {
+    val currentEntries = listing?.directories?.singleOrNull()?.entries.orEmpty()
+    LaunchedEffect(currentPath, sheet.query, effectiveSelectedOnly, options.showHiddenFiles) { listState.scrollToItem(0) }
+    LaunchedEffect(uploadStaged) { if (uploadStaged) sheet.selectedOnly = false }
+
+    AppSheet(
+        onDismiss = actions.onDismiss,
+        onBack = if (uploadStaged) { _ -> transfer.uploadUri = null } else null,
+    ) {
         // Resolve focus/IME inside the sheet's window, not the underlying Activity.
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
         val compact = isLandscape()
         val editingCompact = compact && WindowInsets.isImeVisible
-        val finishSearch = { focus.clearFocus(force = true); keyboard?.hide(); Unit }
-        if (!editingCompact) DownloadSheetBar(sheet, options, currentPath, entries, enabled, actions, finishSearch)
-        if (sheet.searchExpanded) DownloadSearchRow(sheet, editingCompact, finishSearch)
+        val finishInput = { focus.clearFocus(force = true); keyboard?.hide(); Unit }
+
+        if (!editingCompact) DownloadSheetBar(sheet, options, currentPath, entries, enabled, uploadStaged, actions, finishInput)
+        if (sheet.searchExpanded && !uploadStaged) DownloadSearchRow(sheet, editingCompact, finishInput)
         HorizontalDivider()
-        if (!sheet.selectedOnly && listing?.limited == true) DirectoryMessage(tr("匹配较多，请补充路径以缩小范围"))
-        if (!sheet.selectedOnly && listing?.unreadable == true) Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!effectiveSelectedOnly && listing?.limited == true) DirectoryMessage(tr("匹配较多，请补充路径以缩小范围"))
+        if (!effectiveSelectedOnly && listing?.unreadable == true) Row(verticalAlignment = Alignment.CenterVertically) {
             Text(tr("部分目录无法读取"), Modifier.weight(1f).padding(start = 24.dp), style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { sheet.retry++ }) { Text(tr("重试")) }
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("download-files-list"), state = listState) {
-            if (sheet.selectedOnly) selectedRows(sheet, enabled) else folderRows(sheet, entries, enabled)
+            if (effectiveSelectedOnly) selectedRows(sheet, enabled, actions.unified)
+            else folderRows(sheet, entries, enabled, actions, uploadStaged)
         }
-        if (!editingCompact) DownloadSheetFooter(sheet, compact, enabled, actions, finishSearch)
+        when {
+            uploadUri != null -> UploadConfirmFooter(
+                currentPath = currentPath,
+                currentEntries = currentEntries,
+                session = session,
+                enabled = enabled && !transfer.resolvingDownloadDirectory,
+                compact = editingCompact,
+                onCancel = { finishInput(); transfer.uploadUri = null },
+                onConfirm = { target ->
+                    finishInput()
+                    val name = transfer.uploadName
+                    val size = transfer.uploadSize
+                    transfer.uploadPath = target
+                    transfer.uploadUri = null
+                    transfer.dismissDownloads()
+                    transfer.upload(context, session, uploadUri, target, name, size)
+                },
+            )
+            !editingCompact && actions.unified && sheet.selected.isEmpty() -> UnifiedUploadIdleFooter(
+                currentPath = currentPath,
+                enabled = enabled && !transfer.resolvingDownloadDirectory,
+                onPickUpload = {
+                    finishInput()
+                    actions.onPickUpload?.invoke()
+                },
+            )
+            !editingCompact -> DownloadSheetFooter(sheet, compact, enabled, actions, finishInput)
+        }
     }
 }
 
@@ -177,7 +293,7 @@ private fun foundEntries(listing: RemoteSearchDirectories?, showHidden: Boolean,
 /** The sheet's bar: up, the path, the search toggle, the menu and close. */
 @Composable
 private fun DownloadSheetBar(sheet: DownloadSheetState, options: RemoteFileOptions, currentPath: String, entries: List<FoundEntry>,
-    enabled: Boolean, actions: DownloadSheetActions, finishSearch: () -> Unit) {
+    enabled: Boolean, uploadStaged: Boolean, actions: DownloadSheetActions, finishSearch: () -> Unit) {
     val transfer = sheet.transfer
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val canNavigate = enabled && !transfer.resolvingDownloadDirectory && !sheet.selectedOnly
@@ -189,27 +305,31 @@ private fun DownloadSheetBar(sheet: DownloadSheetState, options: RemoteFileOptio
         } else Spacer(Modifier.width(12.dp))
         FileBrowserPathBar(currentPath.ifBlank { "/" }, sheet.session.host.name, canNavigate, sheet::navigate,
             Modifier.weight(1f), tagPrefix = "download")
-        AppSearchToggle(sheet.searchExpanded, onToggle = {
-            if (sheet.searchExpanded) { sheet.query = ""; finishSearch() }
-            sheet.searchExpanded = !sheet.searchExpanded
-        }, searchDescription = tr("搜索文件"), modifier = Modifier.testTag("download-search-toggle"))
+        if (!uploadStaged) {
+            AppSearchToggle(sheet.searchExpanded, onToggle = {
+                if (sheet.searchExpanded) { sheet.query = ""; finishSearch() }
+                sheet.searchExpanded = !sheet.searchExpanded
+            }, searchDescription = tr("搜索文件"), modifier = Modifier.testTag("download-search-toggle"))
+        }
         RemoteFileOptionsMenu(options, tagPrefix = "download") { dismissMenu ->
             DropdownMenuItem(text = { Text(tr("刷新")) },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_refresh), contentDescription = null) },
                 onClick = { sheet.retry++; finishSearch(); dismissMenu() }, enabled = enabled && !sheet.loading,
                 modifier = Modifier.testTag("download-refresh"))
-            DropdownMenuItem(text = { Text(tr(if (sheet.selectedOnly) "全部文件" else "全选")) },
-                onClick = {
-                    if (sheet.selectedOnly) sheet.selectedOnly = false else sheet.selectAll(entries)
-                    finishSearch()
-                    dismissMenu()
-                }, enabled = sheet.selectedOnly || (enabled && !sheet.loading && entries.any { !it.second.isDirectory }),
-                modifier = Modifier.testTag(if (sheet.selectedOnly) "download-show-all" else "download-select-all"))
-            DropdownMenuItem(text = { Text(tr("另存为…")) }, onClick = { dismissMenu(); actions.onSaveAs() },
-                enabled = enabled && sheet.selected.isNotEmpty(), modifier = Modifier.testTag("download-save-as"))
+            if (!uploadStaged) {
+                DropdownMenuItem(text = { Text(tr(if (sheet.selectedOnly) "全部文件" else "全选")) },
+                    onClick = {
+                        if (sheet.selectedOnly) sheet.selectedOnly = false else sheet.selectAll(entries)
+                        finishSearch()
+                        dismissMenu()
+                    }, enabled = sheet.selectedOnly || (enabled && !sheet.loading && entries.any { !it.second.isDirectory }),
+                    modifier = Modifier.testTag(if (sheet.selectedOnly) "download-show-all" else "download-select-all"))
+                DropdownMenuItem(text = { Text(tr("另存为…")) }, onClick = { dismissMenu(); actions.onSaveAs() },
+                    enabled = enabled && sheet.selected.isNotEmpty(), modifier = Modifier.testTag("download-save-as"))
+            }
             HorizontalDivider()
         }
-        if (!sheet.searchExpanded) IconButton(onClick = actions.onDismiss, modifier = Modifier.size(48.dp)) {
+        if (!sheet.searchExpanded || uploadStaged) IconButton(onClick = actions.onDismiss, modifier = Modifier.size(48.dp)) {
             Icon(painterResource(R.drawable.ic_close), contentDescription = tr("关闭"))
         }
     }
@@ -230,19 +350,30 @@ private fun DownloadSearchRow(sheet: DownloadSheetState, editingCompact: Boolean
 }
 
 /** The files picked so far that match the search. */
-private fun LazyListScope.selectedRows(sheet: DownloadSheetState, enabled: Boolean) {
+private fun LazyListScope.selectedRows(sheet: DownloadSheetState, enabled: Boolean, unified: Boolean) {
     val selected = sheet.selected
     val matches = selected.mapNotNull { file -> remoteNameMatchRank(file.path, sheet.query)?.let { file to it } }
         .sortedBy { it.second }.map { it.first }
     if (matches.isEmpty()) item { DirectoryMessage(tr(if (selected.isEmpty()) "尚未选择文件" else "无匹配文件")) }
     items(matches, key = { it.path }) { file ->
-        DownloadFileRow(file.name, "${formatRemoteSize(file.total)} · ${file.path.substringBeforeLast('/').ifBlank { "/" }}",
-            directory = false, selected = true, enabled = enabled, tag = "download-entry-${file.name}") { sheet.toggle(file) }
+        val meta = "${formatRemoteSize(file.total)} · ${file.path.substringBeforeLast('/').ifBlank { "/" }}"
+        if (unified) {
+            UnifiedFileRow(
+                name = file.name, metadata = meta, directory = false, selected = true,
+                enabled = enabled, dimmed = false, showSelectControl = true,
+                tag = "download-entry-${file.name}", selectTag = "download-select-${file.name}",
+                onRowClick = { sheet.toggle(file) }, onToggleSelect = { sheet.toggle(file) },
+            )
+        } else {
+            DownloadFileRow(file.name, meta, directory = false, selected = true, enabled = enabled,
+                tag = "download-entry-${file.name}") { sheet.toggle(file) }
+        }
     }
 }
 
 /** The folder's entries, or why there are none to show. */
-private fun LazyListScope.folderRows(sheet: DownloadSheetState, entries: List<FoundEntry>, enabled: Boolean) {
+private fun LazyListScope.folderRows(sheet: DownloadSheetState, entries: List<FoundEntry>, enabled: Boolean,
+    actions: DownloadSheetActions, uploadStaged: Boolean) {
     val transfer = sheet.transfer
     val listing = sheet.listing
     val failure = sheet.error
@@ -267,8 +398,189 @@ private fun LazyListScope.folderRows(sheet: DownloadSheetState, entries: List<Fo
             } else ""
             val meta = listOf(location, type, if (entry.isDirectory) "" else formatRemoteSize(entry.size),
                 formatRemoteMtime(entry.mtimeSeconds)).filter { it.isNotBlank() }.joinToString(" · ")
-            DownloadFileRow(entry.name, meta, entry.isDirectory, path in selectedPaths, enabled, "download-entry-${entry.name}") {
-                if (entry.isDirectory) sheet.navigate(path) else sheet.toggle(DownloadItem(path, entry.size))
+            if (actions.unified) {
+                val isSelected = !uploadStaged && path in selectedPaths
+                val fileItem = DownloadItem(path, entry.size)
+                UnifiedFileRow(
+                    name = entry.name,
+                    metadata = meta,
+                    directory = entry.isDirectory,
+                    selected = isSelected,
+                    enabled = enabled && (entry.isDirectory || !uploadStaged),
+                    dimmed = uploadStaged && !entry.isDirectory,
+                    showSelectControl = !uploadStaged && !entry.isDirectory,
+                    tag = "download-entry-${entry.name}",
+                    selectTag = "download-select-${entry.name}",
+                    onRowClick = {
+                        when {
+                            entry.isDirectory -> sheet.navigate(path)
+                            uploadStaged -> Unit
+                            sheet.selected.isNotEmpty() -> sheet.toggle(fileItem)
+                            else -> actions.onPreview?.invoke(path)
+                        }
+                    },
+                    onToggleSelect = { sheet.toggle(fileItem) },
+                )
+            } else {
+                DownloadFileRow(entry.name, meta, entry.isDirectory, path in selectedPaths, enabled, "download-entry-${entry.name}") {
+                    if (entry.isDirectory) sheet.navigate(path) else sheet.toggle(DownloadItem(path, entry.size))
+                }
+            }
+        }
+    }
+}
+
+/** Ultra-clean single-CTA idle footer for the unified terminal files sheet: one button, zero download-folder clutter. */
+@Composable
+private fun UnifiedUploadIdleFooter(currentPath: String, enabled: Boolean, onPickUpload: () -> Unit) {
+    val folderLabel = uploadFolderLabel(currentPath).ifEmpty { tr("当前目录") }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+        Button(
+            onClick = onPickUpload,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("files-upload-button"),
+        ) {
+            Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(trf("上传文件到 %s", folderLabel), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/**
+ * In-place upload confirmation bar replacing the idle footer (zero nested modal, zero stacked buttons):
+ * one compact editable file row with a single discard `×` plus one full-width confirm CTA.
+ * The folder list above stays live so the user can still enter another directory before confirming.
+ */
+@Composable
+private fun UploadConfirmFooter(
+    currentPath: String,
+    currentEntries: List<RemoteEntry>,
+    session: TerminalConnection,
+    enabled: Boolean,
+    compact: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: (target: String) -> Unit,
+) {
+    val transfer = session.transfers
+    val colors = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val target = uploadTargetPath(currentPath, transfer.uploadPath)
+    val conflict = hasUploadNameConflict(currentEntries, transfer.uploadPath)
+    val canConfirm = enabled && target.isNotBlank() && !conflict
+    val folderLabel = uploadFolderLabel(currentPath).ifEmpty { tr("当前目录") }
+    val sizeLabel = formatRemoteSize(transfer.uploadSize)
+    val subtitleText = when {
+        conflict -> tr("当前目录已有同名文件，请修改文件名")
+        transfer.uploadPath.isBlank() -> tr("请输入文件名")
+        else -> listOf(sizeLabel, tr("点文件名可改名"), tr("不覆盖同名")).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+    val subtitleColor = if (conflict || transfer.uploadPath.isBlank()) colors.error else colors.onSurfaceVariant
+
+    Surface(shadowElevation = 6.dp, color = colors.surfaceContainer) {
+        if (compact) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        BasicTextField(
+                            value = transfer.uploadPath,
+                            onValueChange = { transfer.uploadPath = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.titleSmall.copy(
+                                color = colors.onSurface, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
+                            ),
+                            cursorBrush = SolidColor(colors.primary),
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { focus.clearFocus(force = true); keyboard?.hide() }),
+                            modifier = Modifier.weight(1f).testTag("upload-remote-path"),
+                        )
+                        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp).testTag("upload-cancel-staged")) {
+                            Icon(painterResource(R.drawable.ic_close), contentDescription = tr("取消上传"), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                Button(
+                    onClick = { if (canConfirm) onConfirm(target) },
+                    enabled = canConfirm,
+                    modifier = Modifier.heightIn(min = 44.dp).testTag("upload-confirm"),
+                ) {
+                    Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("上传"), maxLines = 1)
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = colors.secondaryContainer, modifier = Modifier.size(36.dp)) {
+                            Box(contentAlignment = Alignment.Center) { RemoteFileIcon(transfer.uploadName, size = 22.dp) }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            BasicTextField(
+                                value = transfer.uploadPath,
+                                onValueChange = { transfer.uploadPath = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.titleSmall.copy(
+                                    color = colors.onSurface, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
+                                ),
+                                cursorBrush = SolidColor(colors.primary),
+                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { focus.clearFocus(force = true); keyboard?.hide() }),
+                                modifier = Modifier.fillMaxWidth().testTag("upload-remote-path"),
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (transfer.uploadPath.isEmpty()) {
+                                            Text(tr("输入保存文件名"), style = MaterialTheme.typography.titleSmall,
+                                                color = colors.outline)
+                                        }
+                                        inner()
+                                    }
+                                },
+                            )
+                            Text(
+                                subtitleText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = subtitleColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp).testTag("upload-target"),
+                            )
+                        }
+                        IconButton(onClick = onCancel, modifier = Modifier.size(40.dp).testTag("upload-cancel-staged")) {
+                            Icon(painterResource(R.drawable.ic_close), contentDescription = tr("取消上传"), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                Button(
+                    onClick = { if (canConfirm) onConfirm(target) },
+                    enabled = canConfirm,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("upload-confirm"),
+                ) {
+                    Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(trf("上传到 %s", folderLabel), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -279,13 +591,19 @@ private fun LazyListScope.folderRows(sheet: DownloadSheetState, entries: List<Fo
 private fun DownloadSheetFooter(sheet: DownloadSheetState, compact: Boolean, enabled: Boolean, actions: DownloadSheetActions,
     finishSearch: () -> Unit) {
     val directoryLabel = actions.directoryLabel
+    val count = sheet.selected.size
+    val buttonLabel = when {
+        directoryLabel.isEmpty() -> tr("选择下载目录")
+        count > 0 && actions.unified -> trf("下载 (%d)", count)
+        else -> tr("下载")
+    }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     val confirm: @Composable (Modifier) -> Unit = { modifier ->
-        Button(onClick = actions.onDownload, enabled = enabled && sheet.selected.isNotEmpty(),
+        Button(onClick = actions.onDownload, enabled = enabled && count > 0,
             contentPadding = PaddingValues(horizontal = 20.dp), modifier = modifier.testTag("download-confirm")) {
             Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text(tr(if (directoryLabel.isEmpty()) "选择下载目录" else "下载"), maxLines = 1)
+            Text(buttonLabel, maxLines = 1)
         }
     }
     if (compact) Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
@@ -338,6 +656,80 @@ private fun DownloadSelectionSummary(sheet: DownloadSheetState, finishSearch: ()
             Spacer(Modifier.weight(0.001f))
         }
         if (selected.isNotEmpty()) TextButton(onClick = { sheet.transfer.selectedDownloads = emptyList() }) { Text(tr("清空")) }
+    }
+}
+
+/** Unified terminal file row: tap body to browse/preview (or select once selecting), tap trailing circle to select immediately. */
+@Composable
+private fun UnifiedFileRow(
+    name: String,
+    metadata: String,
+    directory: Boolean,
+    selected: Boolean,
+    enabled: Boolean,
+    dimmed: Boolean,
+    showSelectControl: Boolean,
+    tag: String,
+    selectTag: String,
+    onRowClick: () -> Unit,
+    onToggleSelect: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(if (selected) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .alpha(if (dimmed) 0.52f else 1f)
+            .heightIn(min = 58.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onRowClick)
+                .testTag(tag)
+                .padding(start = 12.dp, end = if (showSelectControl) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RemoteFileIcon(name, directory)
+            Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
+                Text(breakableFileName(name), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(metadata, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+            if (directory) Icon(painterResource(R.drawable.ic_chevron_right), tr("打开"),
+                tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
+        if (showSelectControl) {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = { onToggleSelect() })
+                    .semantics { contentDescription = trf("选择 %s", name) }
+                    .testTag(selectTag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (selected) Modifier.background(colors.primary)
+                            else Modifier.border(1.8.dp, colors.outline, CircleShape),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(painterResource(R.drawable.ic_check), contentDescription = null,
+                            tint = colors.onPrimary, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

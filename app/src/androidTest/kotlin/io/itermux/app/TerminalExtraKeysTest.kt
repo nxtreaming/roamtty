@@ -208,10 +208,10 @@ class TerminalExtraKeysTest {
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("session-switcher").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("session-switcher").assertIsDisplayed()
             compose.onNodeWithContentDescription(tr("终端设置")).assertIsDisplayed()
-            compose.onNodeWithTag("download-file").assertIsDisplayed()
-            compose.onNodeWithTag("download-file").performClick()
+            compose.onNodeWithTag("terminal-files").assertIsDisplayed()
+            compose.onNodeWithTag("terminal-files").performClick()
             compose.onNodeWithTag("download-remote-path").assertDoesNotExist()
-            compose.onNodeWithTag("download-confirm").assertIsNotEnabled()
+            compose.onNodeWithTag("files-upload-button").assertIsDisplayed()
             // Hidden files are disabled by default; wait for a visible fixture directory.
             compose.waitForDownloadEntry("phone-a", 8_000)
             compose.onNodeWithTag("remote-use-directory").assertDoesNotExist()
@@ -226,17 +226,20 @@ class TerminalExtraKeysTest {
             compose.onNodeWithTag("download-entry-phone-a").performClick()
             compose.waitForDownloadEntry("assets", 8_000)
             assertTrue("Browsing a directory does not select it as a download", session.transfers.selectedDownloads.isEmpty())
-            compose.onNodeWithTag("download-files-list").performScrollToNode(hasTestTag("download-entry-README.md"))
-            compose.onNodeWithTag("download-entry-README.md").performClick()
+            compose.onNodeWithTag("download-files-list").performScrollToNode(hasTestTag("download-select-README.md"))
+            compose.onNodeWithTag("download-select-README.md").performClick()
             assertEquals("/phone-a/README.md", session.transfers.selectedDownloads.single().path)
             compose.onNodeWithTag("download-confirm").assertIsEnabled()
             // The closed navigation drawer keeps its own 关闭 off screen.
             compose.onNode(hasContentDescription("关闭") and !hasAnyAncestor(hasTestTag("navigation-drawer"))).performClick()
+            if (compose.onAllNodesWithTag("restore-dock").fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithTag("restore-dock").performClick()
+            }
             compose.onNodeWithTag("terminal-menu").assertIsDisplayed()
             compose.waitForIdle()
             delay(500)
             val landscapeTags = listOf("terminal-workspace", "terminal-dock", "session-switcher",
-                "upload-file", "download-file", "terminal-menu")
+                "terminal-files", "select-image", "terminal-menu")
             File(context.getExternalFilesDir(null), "extra-keys-landscape-bounds.txt").writeText(
                 landscapeTags.joinToString("\n") { tag ->
                     "$tag: ${compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot}"

@@ -586,7 +586,7 @@ class E2eFeatureTest {
             session.transfers.uploadUri = android.net.Uri.fromFile(local)
         }
         E2e.waitTag(compose, "upload-confirm")
-        compose.onNodeWithTag("upload-directory").assertTextContains("e2e/upload", substring = true)
+        compose.onNodeWithTag("download-title").assertTextContains("upload", substring = true)
         E2e.capture(compose, "f14-upload-sheet")
         click("upload-confirm")
         compose.waitUntil(30_000) { session.transfers.status.value.let { !it.running && it.result != null } }
@@ -633,7 +633,7 @@ class E2eFeatureTest {
 
         // 下载文件 lists the remote folder; the bytes themselves are checked over the same SFTP channel.
         showDock()
-        click("download-file")
+        click("terminal-files")
         E2e.waitTag(compose, "download-files-list", 15_000)
         E2e.capture(compose, "f14-download-sheet")
         Espresso.pressBack()
