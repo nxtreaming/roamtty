@@ -447,8 +447,8 @@ private fun UnifiedUploadIdleFooter(enabled: Boolean, onPickUpload: () -> Unit) 
 }
 
 /**
- * In-place upload confirmation bar replacing the idle footer (zero nested modal, zero stacked buttons):
- * one compact editable file row with a single discard `×` plus one full-width confirm CTA.
+ * In-place upload confirmation bar matching iOS's inline upload confirm tray:
+ * a compact editable filename field plus side-by-side Cancel and Upload File actions.
  * The folder list above stays live so the user can still enter another directory before confirming.
  */
 @Composable
@@ -468,115 +468,160 @@ private fun UploadConfirmFooter(
     val target = uploadTargetPath(currentPath, transfer.uploadPath)
     val conflict = hasUploadNameConflict(currentEntries, transfer.uploadPath)
     val canConfirm = enabled && target.isNotBlank() && !conflict
-    val sizeLabel = formatRemoteSize(transfer.uploadSize)
-    val subtitleText = when {
+    val errorText = when {
         conflict -> tr("当前目录已有同名文件，请修改文件名")
         transfer.uploadPath.isBlank() -> tr("请输入文件名")
-        else -> listOf(sizeLabel, tr("点文件名可改名"), tr("不覆盖同名")).filter { it.isNotBlank() }.joinToString(" · ")
+        else -> null
     }
-    val subtitleColor = if (conflict || transfer.uploadPath.isBlank()) colors.error else colors.onSurfaceVariant
+    val actionShape = RoundedCornerShape(12.dp)
+    val actionLabelStyle = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium)
+    val cancelColors = ButtonDefaults.buttonColors(
+        containerColor = colors.surfaceContainerHigh,
+        contentColor = colors.onSurface,
+    )
+    val uploadColors = ButtonDefaults.buttonColors(
+        containerColor = colors.primaryContainer,
+        contentColor = colors.primary,
+        disabledContainerColor = colors.primaryContainer.copy(alpha = 0.45f),
+        disabledContentColor = colors.primary.copy(alpha = 0.45f),
+    )
 
-    Surface(shadowElevation = 6.dp, color = colors.surfaceContainer) {
-        if (compact) {
+    val nameField: @Composable (Modifier) -> Unit = { modifier ->
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = colors.surfaceContainerHigh,
+            modifier = modifier,
+        ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = if (compact) 8.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceContainerHigh,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        BasicTextField(
-                            value = transfer.uploadPath,
-                            onValueChange = { transfer.uploadPath = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.titleSmall.copy(
-                                color = colors.onSurface, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
-                            ),
-                            cursorBrush = SolidColor(colors.primary),
-                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { focus.clearFocus(force = true); keyboard?.hide() }),
-                            modifier = Modifier.weight(1f).testTag("upload-remote-path"),
-                        )
-                        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp).testTag("upload-cancel-staged")) {
-                            Icon(painterResource(R.drawable.ic_close), contentDescription = tr("取消上传"), modifier = Modifier.size(18.dp))
+                RemoteFileIcon(transfer.uploadName, size = 22.dp)
+                BasicTextField(
+                    value = transfer.uploadPath,
+                    onValueChange = { transfer.uploadPath = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = colors.onSurface,
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    cursorBrush = SolidColor(colors.primary),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus(force = true); keyboard?.hide() }),
+                    modifier = Modifier.weight(1f).testTag("upload-remote-path"),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (transfer.uploadPath.isEmpty()) {
+                                Text(
+                                    tr("输入保存文件名"),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                    color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
                         }
-                    }
-                }
-                Button(
-                    onClick = { if (canConfirm) onConfirm(target) },
-                    enabled = canConfirm,
-                    modifier = Modifier.heightIn(min = 44.dp).testTag("upload-confirm"),
-                ) {
-                    Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(tr("上传"), maxLines = 1)
-                }
+                    },
+                )
             }
-        } else {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
+        }
+    }
+
+    Surface(color = colors.groupedContainer) {
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
+            if (compact) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (errorText != null) {
+                        Text(
+                            errorText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("upload-target"),
+                        )
+                    }
                     Row(
-                        Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Surface(shape = RoundedCornerShape(10.dp), color = colors.secondaryContainer, modifier = Modifier.size(36.dp)) {
-                            Box(contentAlignment = Alignment.Center) { RemoteFileIcon(transfer.uploadName, size = 22.dp) }
+                        nameField(Modifier.weight(1f))
+                        Button(
+                            onClick = onCancel,
+                            shape = actionShape,
+                            elevation = null,
+                            colors = cancelColors,
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.heightIn(min = 44.dp).testTag("upload-cancel-staged"),
+                        ) {
+                            Text(tr("取消"), style = actionLabelStyle, maxLines = 1)
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            BasicTextField(
-                                value = transfer.uploadPath,
-                                onValueChange = { transfer.uploadPath = it },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.titleSmall.copy(
-                                    color = colors.onSurface, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
-                                ),
-                                cursorBrush = SolidColor(colors.primary),
-                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = { focus.clearFocus(force = true); keyboard?.hide() }),
-                                modifier = Modifier.fillMaxWidth().testTag("upload-remote-path"),
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (transfer.uploadPath.isEmpty()) {
-                                            Text(tr("输入保存文件名"), style = MaterialTheme.typography.titleSmall,
-                                                color = colors.outline)
-                                        }
-                                        inner()
-                                    }
-                                },
-                            )
-                            Text(
-                                subtitleText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = subtitleColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp).testTag("upload-target"),
-                            )
-                        }
-                        IconButton(onClick = onCancel, modifier = Modifier.size(40.dp).testTag("upload-cancel-staged")) {
-                            Icon(painterResource(R.drawable.ic_close), contentDescription = tr("取消上传"), modifier = Modifier.size(18.dp))
+                        Button(
+                            onClick = { if (canConfirm) onConfirm(target) },
+                            enabled = canConfirm,
+                            shape = actionShape,
+                            elevation = null,
+                            colors = uploadColors,
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            modifier = Modifier.heightIn(min = 44.dp).testTag("upload-confirm"),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("上传文件"), style = actionLabelStyle, maxLines = 1)
                         }
                     }
                 }
-                Button(
-                    onClick = { if (canConfirm) onConfirm(target) },
-                    enabled = canConfirm,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("upload-confirm"),
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(tr("上传文件"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    nameField(Modifier.fillMaxWidth())
+                    if (errorText != null) {
+                        Text(
+                            errorText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("upload-target"),
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onCancel,
+                            shape = actionShape,
+                            elevation = null,
+                            colors = cancelColors,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 46.dp).testTag("upload-cancel-staged"),
+                        ) {
+                            Text(tr("取消"), style = actionLabelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(
+                            onClick = { if (canConfirm) onConfirm(target) },
+                            enabled = canConfirm,
+                            shape = actionShape,
+                            elevation = null,
+                            colors = uploadColors,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 46.dp).testTag("upload-confirm"),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("上传文件"), style = actionLabelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
         }
