@@ -55,13 +55,23 @@ internal fun terminalDockTwoColumns(landscape: Boolean, imeVisible: Boolean, ava
 internal fun terminalDockShape(twoColumns: Boolean): Shape =
     if (twoColumns) RoundedCornerShape(24.dp) else RoundedCornerShape(percent = 50)
 
+/**
+ * Floating dock opacity over its quiet spell (`remaining` in `1f..0f`): stays crisp for the first 40%
+ * (2s of a 5s timer), then eases smoothly to 0 so the dock fades out without a countdown ring.
+ */
+internal fun floatingDockAlpha(remaining: Float): Float {
+    val fadeStart = 0.6f
+    if (remaining >= fadeStart) return 1f
+    val t = (remaining / fadeStart).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun TerminalDock(
     availableHeight: Dp,
     landscape: Boolean,
     imeVisible: Boolean,
     modifier: Modifier = Modifier,
-    collapseControl: @Composable () -> Unit,
     sessionControl: @Composable (Modifier) -> Unit,
     primaryControls: @Composable () -> Unit
 ) {
@@ -70,20 +80,14 @@ internal fun terminalDockShape(twoColumns: Boolean): Shape =
         .heightIn(max = availableHeight.coerceAtLeast(0.dp)).verticalScroll(rememberScrollState())
         .testTag("terminal-dock")
     if (twoColumns) {
-        Column(dockModifier, horizontalAlignment = Alignment.CenterHorizontally) {
-            Row {
-                collapseControl()
-                sessionControl(Modifier.size(48.dp))
-            }
-            FlowRow(maxItemsInEachRow = 2) {
-                primaryControls()
-            }
+        FlowRow(dockModifier, maxItemsInEachRow = 2) {
+            sessionControl(Modifier.size(48.dp))
+            primaryControls()
         }
     } else {
         // Measure every control naturally. New actions must not consume a fixed shortcut budget.
         Column(dockModifier,
             horizontalAlignment = Alignment.CenterHorizontally) {
-            collapseControl()
             sessionControl(Modifier.size(48.dp))
             primaryControls()
         }

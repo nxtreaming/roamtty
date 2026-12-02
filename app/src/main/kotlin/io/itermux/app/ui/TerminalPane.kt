@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -172,14 +173,22 @@ private fun Modifier.workspaceTouches(pane: TerminalPaneState): Modifier {
     }
 }
 
-/** The dock the pet opened, over the terminal; a touch on it starts its quiet spell over. */
+/** The dock the pet opened, over the terminal; a touch on it starts its quiet spell over and restores full opacity. */
 @Composable
 private fun FloatingDock(pane: TerminalPaneState, landscape: Boolean, imeVisible: Boolean, dock: @Composable (Dp) -> Unit) {
+    val holdVisible = pane.menu || pane.sessionMenu || TerminalToolbox.dockHideMillis <= 0
     TerminalDockPlacement { height ->
-        Surface(modifier = Modifier.pointerInput(Unit) {
-            awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); pane.dockTouches++ } }
-        }, shape = terminalDockShape(terminalDockTwoColumns(landscape, imeVisible, height)),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f), shadowElevation = 4.dp
+        Surface(
+            modifier = Modifier
+                .graphicsLayer {
+                    alpha = if (holdVisible) 1f else floatingDockAlpha(pane.dockCountdown.floatValue)
+                }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); pane.dockTouches++ } }
+                },
+            shape = terminalDockShape(terminalDockTwoColumns(landscape, imeVisible, height)),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+            shadowElevation = 4.dp,
         ) { dock(height) }
     }
 }

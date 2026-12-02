@@ -82,7 +82,7 @@ private class PreviewState(line: Int) {
 
 @Composable
 internal fun RemoteFilePreview(session: TerminalConnection, path: String, connected: Boolean, canDownload: Boolean,
-    onDownload: () -> Unit, onDismiss: () -> Unit, line: Int = 0) {
+    onDownload: () -> Unit, onDismiss: () -> Unit, line: Int = 0, onInsertPath: (() -> Unit)? = null) {
     val name = path.substringAfterLast('/')
     val options = rememberRemoteFileOptions()
     val state = remember(path) { PreviewState(line) }
@@ -133,12 +133,12 @@ internal fun RemoteFilePreview(session: TerminalConnection, path: String, connec
                     if (state.searching) SearchBar(state.query, { state.query = it }, state.matches.size, state.currentMatch, state::step,
                         onClose = state::closeSearch, Modifier.windowInsetsPadding(sideInsets))
                     else PreviewHeader(state, options, path, landscape, canDownload, onDownload, onDismiss,
-                        Modifier.windowInsetsPadding(sideInsets))
+                        onInsertPath, Modifier.windowInsetsPadding(sideInsets))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
                 PreviewBody(state, options, name, PreviewScroll(listState, horizontal, line), PreviewInsets(sideInsets, topInset),
                     loadImage, connected, canDownload, onDownload)
-                if (!landscape && !fullscreen) state.preview?.let { StatusBar(it, Modifier.windowInsetsPadding(sideInsets)) }
+                if (!landscape && !fullscreen) state.preview?.let { StatusBar(it, Modifier.windowInsetsPadding(sideInsets), onInsertPath) }
             }
         }
     }
@@ -194,7 +194,7 @@ private fun PreviewScrollEffects(state: PreviewState, options: RemoteFileOptions
 /** The bar over the file: back, its name, the Markdown toggle, search, download and the menu. */
 @Composable
 private fun PreviewHeader(state: PreviewState, options: RemoteFileOptions, path: String, landscape: Boolean, canDownload: Boolean,
-    onDownload: () -> Unit, onDismiss: () -> Unit, modifier: Modifier) {
+    onDownload: () -> Unit, onDismiss: () -> Unit, onInsertPath: (() -> Unit)?, modifier: Modifier) {
     val preview = state.preview
     Row(modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onDismiss, modifier = Modifier.testTag("file-preview-close")) {
@@ -219,13 +219,13 @@ private fun PreviewHeader(state: PreviewState, options: RemoteFileOptions, path:
         IconButton(onClick = onDownload, enabled = canDownload, modifier = Modifier.testTag("file-preview-download")) {
             Icon(painterResource(R.drawable.ic_download), tr("下载"))
         }
-        PreviewMenu(state, options, path)
+        PreviewMenu(state, options, path, onInsertPath)
     }
 }
 
 /** The overflow menu: how code is shown (wrap, font size) and what can be copied. */
 @Composable
-private fun PreviewMenu(state: PreviewState, options: RemoteFileOptions, path: String) {
+private fun PreviewMenu(state: PreviewState, options: RemoteFileOptions, path: String, onInsertPath: (() -> Unit)?) {
     val context = LocalContext.current
     val preview = state.preview
     Box {
@@ -257,6 +257,12 @@ private fun PreviewMenu(state: PreviewState, options: RemoteFileOptions, path: S
                     leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null) },
                     onClick = { context.copyText(text); state.menu = false },
                     modifier = Modifier.testTag("file-preview-copy"))
+            }
+            if (onInsertPath != null) {
+                DropdownMenuItem(text = { Text(tr("插入路径到终端")) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_reply), null) },
+                    onClick = { state.menu = false; onInsertPath() },
+                    modifier = Modifier.testTag("file-preview-insert-path"))
             }
             DropdownMenuItem(text = { Text(tr("复制路径")) },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null) },
@@ -319,10 +325,20 @@ private fun statusText(preview: FilePreview): String = buildList {
     }.joinToString("  ·  ")
 
 @Composable
-private fun StatusBar(preview: FilePreview, modifier: Modifier = Modifier) {
+private fun StatusBar(preview: FilePreview, modifier: Modifier = Modifier, onInsertPath: (() -> Unit)? = null) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    Text(statusText(preview), modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("file-preview-status"),
-        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+    Row(modifier.fillMaxWidth().padding(start = 16.dp, end = if (onInsertPath != null) 8.dp else 16.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(statusText(preview), Modifier.weight(1f).padding(vertical = 4.dp).testTag("file-preview-status"),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
+        if (onInsertPath != null) {
+            TextButton(onClick = onInsertPath, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.testTag("file-preview-insert-path-bar")) {
+                Text(tr("插入路径"), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
 }
 
 @Composable

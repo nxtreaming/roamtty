@@ -124,7 +124,7 @@ class TerminalLayoutTest {
 
     private fun checkCollapsedDock() {
         compose.onNodeWithTag("terminal-dock").assertDoesNotExist()
-        listOf("upload-file", "download-file", "select-image").forEach { compose.onNodeWithTag(it).assertDoesNotExist() }
+        listOf("terminal-files", "select-image").forEach { compose.onNodeWithTag(it).assertDoesNotExist() }
         // Native IME animation can resize the window between two semantics reads.
         // Wait for the button and viewport to report the same layout frame.
         compose.waitUntil(8000) {
@@ -142,7 +142,7 @@ class TerminalLayoutTest {
     private fun checkFileActions() {
         compose.onNodeWithTag("restore-dock").assertDoesNotExist()
         val density = compose.activity.resources.displayMetrics.density
-        listOf("upload-file", "download-file", "select-image").forEach { tag ->
+        listOf("terminal-files", "select-image").forEach { tag ->
             val bounds = compose.onNodeWithTag(tag).assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
             assertTrue("File actions have a full touch target", bounds.width >= 48 * density - 1f && bounds.height >= 48 * density - 1f)
         }
@@ -185,7 +185,7 @@ class TerminalLayoutTest {
         }
     }
 
-    private fun checkPicker(tag: String, expectedAction: String, expectedType: String) {
+    private fun checkPicker(tag: String, expectedAction: String, expectedType: String, longPress: Boolean = false) {
         val launched = AtomicReference<Intent>()
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
@@ -196,11 +196,12 @@ class TerminalLayoutTest {
         }
         instrumentation.addMonitor(monitor)
         try {
-            compose.onNodeWithTag(tag).performTouchInput { click() }
+            compose.onNodeWithTag(tag).performTouchInput { if (longPress) longClick() else click() }
             compose.waitUntil(8000) { launched.get() != null }
             assertEquals(expectedAction, launched.get().action)
             assertEquals(expectedType, launched.get().type)
             compose.waitForIdle()
+            restoreDockAfterOutsideTap()
             checkFileActions()
         } finally {
             instrumentation.removeMonitor(monitor)
@@ -221,7 +222,7 @@ class TerminalLayoutTest {
         shell("input keyevent 4")
         compose.waitUntil(8000) { ViewCompat.getRootWindowInsets(compose.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false }
         delay(500)
-        compose.onNodeWithTag("collapse-dock").performScrollTo()
+        compose.onNodeWithTag("session-switcher").performScrollTo()
         checkDock()
     }
 
@@ -300,18 +301,21 @@ class TerminalLayoutTest {
             compose.waitUntil(8000) { ViewCompat.getRootWindowInsets(compose.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
             restoreDockAfterOutsideTap()
             checkFileActions()
-            checkPicker("upload-file", Intent.ACTION_OPEN_DOCUMENT, "*/*")
+            checkPicker("terminal-files", Intent.ACTION_OPEN_DOCUMENT, "*/*", longPress = true)
             compose.waitUntil(8000) { ViewCompat.getRootWindowInsets(compose.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false }
             if (Build.VERSION.SDK_INT >= 33) checkPicker("select-image", "android.provider.action.PICK_IMAGES", "image/*")
-            compose.onNodeWithTag("download-file").performTouchInput { click() }
+            checkPicker("select-image", Intent.ACTION_OPEN_DOCUMENT, "*/*", longPress = true)
+            compose.onNodeWithTag("terminal-files").performTouchInput { click() }
             // The OpenSSH fixture's home, where the sheet opens, has ~/projects.
             compose.waitForDownloadEntry("projects", 8000)
-            compose.onNodeWithTag("download-confirm").assertIsNotEnabled()
+            compose.onNodeWithTag("files-upload-button").assertIsDisplayed().assertIsEnabled()
             // The closed navigation drawer also composes a "关闭" button off screen.
             compose.onNode(hasContentDescription("关闭") and !hasAnyAncestor(hasTestTag("navigation-drawer"))).performClick()
+            restoreDockAfterOutsideTap()
             checkFileActions()
             checkDock()
-            compose.onNodeWithTag("collapse-dock").performClick()
+            compose.onNodeWithTag("terminal-menu").performClick()
+            compose.onNodeWithText("隐藏操作栏").performClick()
             compose.onNodeWithTag("terminal-dock").assertDoesNotExist()
             compose.onNodeWithTag("restore-dock").performClick()
             checkDock()
@@ -388,7 +392,7 @@ class TerminalLayoutTest {
             assertEquals(Phase.CONNECTED, session.state.value.phase)
             compose.onNodeWithTag("session-switcher").performClick()
             // The host is never saved, so leaving for its detail page falls back to the host list.
-            compose.onNodeWithText("返回主机详情").performClick()
+            compose.onNodeWithTag("session-host-detail").performClick()
             // Landscape pages keep the system bars hidden, so wait for the home page itself, then show its hosts.
             compose.waitUntil(8000) { compose.onAllNodesWithTag("home-tab-hosts").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("home-tab-hosts").performClick()

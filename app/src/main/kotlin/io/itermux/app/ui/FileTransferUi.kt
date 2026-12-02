@@ -1,47 +1,67 @@
 package io.itermux.app.ui
 
-import io.itermux.app.tr
-import io.itermux.app.trf
-
-import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.itermux.app.R
+import io.itermux.app.session.DownloadPhase
 import io.itermux.app.session.ImageOutcome
 import io.itermux.app.session.TerminalConnection
-import io.itermux.ssh.Phase
+import io.itermux.app.session.TransferStatus
+import io.itermux.app.tr
+import io.itermux.app.trf
 import io.itermux.ssh.RemoteDirectory
 import io.itermux.ssh.formatRemoteMtime
-import io.itermux.ssh.formatRemoteSize
 import io.itermux.ssh.joinRemotePath
 import io.itermux.ssh.parentRemotePath
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
-internal enum class FileAction { UPLOAD, DOWNLOAD, SELECT_IMAGE }
+internal enum class FileAction { FILES, UPLOAD, SELECT_IMAGE, ATTACH_FILES }
 
 @Composable
 internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, onInsertPath: ((String) -> Unit)? = null,
@@ -61,49 +81,387 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
             transfer.uploadSize = size
             transfer.uploadPath = safeUploadName(transfer.uploadName)
             transfer.uploadDirectory = null
+            transfer.selectedDownloads = emptyList()
             transfer.uploadUri = uri
+            // Keep the folder the user already browsed to; only resolve cwd when opened via long-press quick upload.
+            if (!transfer.downloadDialog) session.openTerminalDownloads()
         }
     }
-    // Independent of OpenDocument upload: Photo Picker / gallery images only, several at once.
+    // Photo Picker for fast screenshot/gallery selection (normalized to PNG).
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_IMAGES)) { uris ->
-        if (uris.isNotEmpty() && !transfer.uploadSharedImages(context, session, uris))
+        if (uris.isNotEmpty() && !transfer.uploadSharedImages(context, session, uris, allImagesHint = true))
+            Toast.makeText(context, tr("已有传输进行中，请稍后再试"), Toast.LENGTH_SHORT).show()
+    }
+    // Document Picker for arbitrary attachment formats (PDF, logs, code, archives, audio/video, etc.).
+    val attachFilesPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty() && !transfer.uploadSharedImages(context, session, uris, allImagesHint = false))
             Toast.makeText(context, tr("已有传输进行中，请稍后再试"), Toast.LENGTH_SHORT).show()
     }
     LaunchedEffect(action) {
         when (action) {
+            FileAction.FILES -> { onConsumed(); session.openTerminalDownloads() }
             FileAction.UPLOAD -> { onConsumed(); uploadPicker.launch(arrayOf("*/*")) }
-            FileAction.DOWNLOAD -> { onConsumed(); session.openTerminalDownloads() }
             FileAction.SELECT_IMAGE -> {
                 onConsumed()
                 imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
+            FileAction.ATTACH_FILES -> {
+                onConsumed()
+                attachFilesPicker.launch(arrayOf("*/*"))
+            }
             null -> Unit
         }
     }
+    // Direct upload staging (e.g., long-press or test harness setting uploadUri) opens inside the unified sheet.
+    LaunchedEffect(transfer.uploadUri) {
+        if (transfer.uploadUri != null && !transfer.downloadDialog) {
+            val presetDir = transfer.uploadDirectory
+            if (presetDir != null) {
+                transfer.downloadDirectory = presetDir
+                transfer.downloadDialog = true
+            } else {
+                session.openTerminalDownloads()
+            }
+        }
+    }
 
-    transfer.uploadUri?.let { uri -> UploadFileSheet(session, uri) }
-    DownloadFilesUi(session, downloads)
-    // Paths the prompt refused go into the editor as soon as the batch ends, so no image is lost.
-    val imagesFinished = status.imageTotal > 0 && !status.running && status.result != null
-    LaunchedEffect(imagesFinished, status.editorPaths) {
-        if (imagesFinished) transfer.takeEditorPaths().takeIf { it.isNotEmpty() }?.let { onInsertPath?.invoke(it.joinToString(" ")) }
+    DownloadFilesUi(
+        session = session,
+        actions = downloads,
+        onPickUpload = { uploadPicker.launch(arrayOf("*/*")) },
+        onInsertPath = onInsertPath,
+    )
+
+    // Paths the prompt refused go into the editor as soon as the batch ends, so no attachment is lost.
+    val attachmentsFinished = status.imageTotal > 0 && !status.running && status.result != null
+    LaunchedEffect(attachmentsFinished, status.editorPaths) {
+        if (attachmentsFinished) transfer.takeEditorPaths().takeIf { it.isNotEmpty() }?.let { onInsertPath?.invoke(it.joinToString(" ")) }
     }
-    // Everything already in the prompt needs no dialog, only a short confirmation; a cancel closes quietly.
-    val allInserted = status.images.size == status.imageTotal && status.images.all { it.outcome == ImageOutcome.INSERTED }
-    val quiet = imagesFinished && (status.cancelled || allInserted)
-    // The keyboard owns the bottom of the screen, so the confirmation drops in from the top.
-    var insertedNotice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(quiet) {
-        if (!quiet) return@LaunchedEffect
-        if (!status.cancelled) insertedNotice = trf("已插入 %d 张图片", status.imageTotal)
-        transfer.dismiss()
+    // Non-blocking terminal transfer & attachment lifecycle:
+    // running -> compact top capsule; success/ordinary cancel -> morphs in place and fades quietly;
+    // failure, cleanup-failure warning on cancel, or attachment refused into editor -> opens persistent details dialog.
+    val needsDetailsDialog = transferNeedsDetailsDialog(status)
+    LaunchedEffect(needsDetailsDialog) {
+        if (needsDetailsDialog) transfer.statusDialogOpen = true
     }
-    insertedNotice?.let { TopNotice(it) { insertedNotice = null } }
+
+    val bannerState = rememberTransferBannerState(status, dialogOpen = transfer.statusDialogOpen)
+    if (transfer.statusDialogOpen && (status.running || status.result != null)) {
+        if (status.imageTotal > 0) {
+            ImageInsertDialog(
+                status = status,
+                onCancel = {
+                    transfer.statusDialogOpen = false
+                    transfer.cancel()
+                },
+                onDismiss = transfer::dismiss,
+                onBackground = { transfer.statusDialogOpen = false },
+            )
+        } else {
+            TransferStatusDialog(
+                status = status,
+                onCancel = {
+                    transfer.statusDialogOpen = false
+                    transfer.cancel()
+                },
+                onDismiss = transfer::dismiss,
+                onBackground = { transfer.statusDialogOpen = false },
+            )
+        }
+    } else if (bannerState != null) {
+        TerminalTransferTopCapsule(
+            state = bannerState,
+            onExpandDetails = { transfer.statusDialogOpen = true },
+            onAutoDismissed = {
+                if (!transfer.status.value.running) transfer.dismiss()
+            },
+        )
+    }
+}
+
+private enum class TransferBannerMode { RUNNING, DONE, CANCELLED }
+
+private data class TransferBannerState(
+    val mode: TransferBannerMode,
+    val runningIconRes: Int,
+    val title: String,
+    val fraction: Float?,
+    val percentLabel: String?,
+)
+
+@Composable
+private fun rememberTransferBannerState(status: TransferStatus, dialogOpen: Boolean): TransferBannerState? {
+    if (dialogOpen) return null
     if (status.imageTotal > 0) {
-        if (status.running || (imagesFinished && !quiet))
-            ImageInsertDialog(status, onCancel = transfer::cancel, onDismiss = transfer::dismiss)
-    } else if (status.running || status.result != null) TransferStatusDialog(status,
-        onCancel = transfer::cancel, onDismiss = transfer::dismiss)
+        val allInserted = status.images.size == status.imageTotal && status.images.all { it.outcome == ImageOutcome.INSERTED }
+        return when {
+            status.running -> {
+                val fraction = transferProgressFraction(status)
+                val title = when {
+                    status.imageTotal > 1 -> {
+                        val step = (status.images.size + 1).coerceAtMost(status.imageTotal)
+                        trf(if (status.attachAllImages) "正在插入图片 %d/%d" else "正在插入附件 %d/%d", step, status.imageTotal)
+                    }
+                    status.fileName.isNotBlank() && !status.attachAllImages -> trf("插入 %s", status.fileName)
+                    else -> tr(if (status.attachAllImages) "正在插入图片" else "正在插入附件")
+                }
+                TransferBannerState(
+                    mode = TransferBannerMode.RUNNING,
+                    runningIconRes = R.drawable.ic_attach,
+                    title = title,
+                    fraction = fraction,
+                    percentLabel = fraction?.let { "${(it * 100).toInt()}%" },
+                )
+            }
+            status.result != null && allInserted -> {
+                val doneTitle = when {
+                    status.imageTotal == 1 && !status.attachAllImages && status.fileName.isNotBlank() ->
+                        trf("已插入 %s", status.fileName)
+                    status.attachAllImages -> trf("已插入 %d 张图片", status.imageTotal)
+                    else -> trf("已插入 %d 个附件", status.imageTotal)
+                }
+                TransferBannerState(
+                    mode = TransferBannerMode.DONE,
+                    runningIconRes = R.drawable.ic_attach,
+                    title = doneTitle,
+                    fraction = 1f,
+                    percentLabel = null,
+                )
+            }
+            status.result != null && status.cancelled -> TransferBannerState(
+                mode = TransferBannerMode.CANCELLED,
+                runningIconRes = R.drawable.ic_attach,
+                title = tr("已取消"),
+                fraction = null,
+                percentLabel = null,
+            )
+            else -> null
+        }
+    }
+    val transferIconRes = if (status.isUpload) R.drawable.ic_upload else R.drawable.ic_download
+    return when {
+        status.running -> {
+            val fraction = transferProgressFraction(status)
+            val title = when {
+                status.downloads.size > 1 -> {
+                    val done = status.downloads.count { it.phase == DownloadPhase.COMPLETE || it.phase == DownloadPhase.FAILED }
+                    trf("正在下载 %d/%d", (done + 1).coerceAtMost(status.downloads.size), status.downloads.size)
+                }
+                status.downloads.size == 1 -> trf("下载 %s", status.downloads.single().name)
+                else -> status.name
+            }
+            TransferBannerState(
+                mode = TransferBannerMode.RUNNING,
+                runningIconRes = transferIconRes,
+                title = title,
+                fraction = fraction,
+                percentLabel = fraction?.let { "${(it * 100).toInt()}%" },
+            )
+        }
+        status.result != null && status.succeeded == true -> TransferBannerState(
+            mode = TransferBannerMode.DONE,
+            runningIconRes = transferIconRes,
+            title = transferCompletionMessage(status),
+            fraction = 1f,
+            percentLabel = null,
+        )
+        status.result != null && status.cancelled && !status.cleanupFailed -> TransferBannerState(
+            mode = TransferBannerMode.CANCELLED,
+            runningIconRes = transferIconRes,
+            title = tr("已取消"),
+            fraction = null,
+            percentLabel = null,
+        )
+        else -> null
+    }
+}
+
+internal fun transferNeedsDetailsDialog(status: TransferStatus): Boolean {
+    if (status.running || status.result == null) return false
+    if (status.imageTotal > 0) {
+        val allInserted = status.images.size == status.imageTotal &&
+            status.images.all { it.outcome == ImageOutcome.INSERTED }
+        return !status.cancelled && !allInserted
+    }
+    return status.succeeded == false && (!status.cancelled || status.cleanupFailed)
+}
+
+private fun transferCompletionMessage(status: TransferStatus): String {
+    val downloads = status.downloads
+    return when {
+        downloads.size > 1 -> trf("已下载 %d 个文件", downloads.count { it.phase == DownloadPhase.COMPLETE })
+        downloads.size == 1 -> trf("已下载 %s", downloads.single().name)
+        status.isUpload -> trf("已上传 %s", status.fileName.ifBlank { status.name })
+        else -> status.result ?: tr("传输完成")
+    }
+}
+
+/**
+ * Single compact capsule pinned cleanly below the status bar: shows live upload/download progress,
+ * then morphs in place to a crisp green check (or muted cancel) and fades out quietly without jumping.
+ */
+@Composable
+private fun TerminalTransferTopCapsule(
+    state: TransferBannerState,
+    onExpandDetails: () -> Unit,
+    onAutoDismissed: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val successColor = StatusColors.success
+    val density = LocalDensity.current
+    val topOffset = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density) +
+        with(density) { 10.dp.roundToPx() }
+    val visible = remember { MutableTransitionState(false) }
+    var dismissArmed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.mode, state.title) {
+        dismissArmed = false
+        visible.targetState = true
+        when (state.mode) {
+            TransferBannerMode.RUNNING -> Unit
+            TransferBannerMode.DONE -> {
+                delay(1_100)
+                dismissArmed = true
+                visible.targetState = false
+            }
+            TransferBannerMode.CANCELLED -> {
+                delay(750)
+                dismissArmed = true
+                visible.targetState = false
+            }
+        }
+    }
+    LaunchedEffect(dismissArmed, visible.isIdle, visible.currentState, visible.targetState) {
+        if (dismissArmed && visible.isIdle && !visible.currentState && !visible.targetState) {
+            onAutoDismissed()
+        }
+    }
+
+    val running = state.mode == TransferBannerMode.RUNNING
+    val done = state.mode == TransferBannerMode.DONE
+    val accent by animateColorAsState(
+        targetValue = when (state.mode) {
+            TransferBannerMode.RUNNING -> colors.primary
+            TransferBannerMode.DONE -> successColor
+            TransferBannerMode.CANCELLED -> colors.onSurfaceVariant
+        },
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "transfer-capsule-accent",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (done) successColor.copy(alpha = 0.36f) else colors.onSurface.copy(alpha = 0.10f),
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "transfer-capsule-border",
+    )
+    val smoothFraction by animateFloatAsState(
+        targetValue = (state.fraction ?: 0f).coerceIn(0f, 1f),
+        animationSpec = tween(140, easing = FastOutSlowInEasing),
+        label = "transfer-capsule-progress",
+    )
+
+    val position = remember(topOffset) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+                popupContentSize: IntSize) = IntOffset(
+                x = ((windowSize.width - popupContentSize.width) / 2).coerceAtLeast(0),
+                y = topOffset,
+            )
+        }
+    }
+
+    val shape = RoundedCornerShape(20.dp)
+    Popup(popupPositionProvider = position, properties = PopupProperties(focusable = false)) {
+        AnimatedVisibility(
+            visibleState = visible,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.95f),
+            exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                scaleOut(tween(160, easing = FastOutSlowInEasing), targetScale = 0.96f),
+        ) {
+            Surface(
+                shape = shape,
+                color = colors.surfaceContainerHigh.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, borderColor),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .padding(horizontal = 44.dp)
+                    .widthIn(min = 148.dp, max = 280.dp)
+                    .clip(shape)
+                    .clickable(role = Role.Button) {
+                        if (running) {
+                            onExpandDetails()
+                        } else {
+                            dismissArmed = true
+                            visible.targetState = false
+                        }
+                    }
+                    .testTag("terminal-transfer-pill"),
+            ) {
+                Box {
+                    Row(
+                        Modifier.padding(start = 13.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val iconRes = when (state.mode) {
+                            TransferBannerMode.RUNNING -> state.runningIconRes
+                            TransferBannerMode.DONE -> R.drawable.ic_check
+                            TransferBannerMode.CANCELLED -> R.drawable.ic_close
+                        }
+                        Icon(
+                            painterResource(iconRes),
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = state.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.MiddleEllipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        AnimatedVisibility(
+                            visible = running && state.percentLabel != null,
+                            enter = fadeIn(tween(120)),
+                            exit = fadeOut(tween(120)),
+                        ) {
+                            Text(
+                                text = state.percentLabel.orEmpty(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontFamily = FontFamily.Monospace,
+                                color = colors.primary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = running,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(140)),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.5.dp),
+                    ) {
+                        if (state.fraction != null) {
+                            Box(Modifier.fillMaxSize()) {
+                                Box(Modifier.fillMaxSize().background(colors.onSurface.copy(alpha = 0.08f)))
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(smoothFraction).background(colors.primary))
+                            }
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxSize(),
+                                color = colors.primary,
+                                trackColor = Color.Transparent,
+                                strokeCap = StrokeCap.Butt,
+                                gapSize = 0.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** The Photo Picker's selection cap for one insert. */
@@ -121,98 +479,6 @@ internal fun uploadTargetPath(directory: String, name: String): String {
         value.startsWith("~/") -> value.removePrefix("~/")
         directory.isEmpty() -> value
         else -> joinRemotePath(directory, value)
-    }
-}
-
-/** Pick a target directory first, then confirm the name: the same shape as the download sheet. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun UploadFileSheet(session: TerminalConnection, uri: Uri) {
-    val context = LocalContext.current
-    val transfer = session.transfers
-    val connection by session.state.collectAsStateWithLifecycle()
-    val status by transfer.status.collectAsStateWithLifecycle()
-    val compact = isLandscape()
-    fun dismiss() { transfer.uploadUri = null }
-    LaunchedEffect(uri) {
-        // Start where the terminal is, like downloads; fall back to the SFTP home.
-        if (transfer.uploadDirectory == null) transfer.uploadDirectory = try {
-            session.currentWorkingDirectory().orEmpty()
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
-    }
-    AppSheet(::dismiss) {
-        val focus = LocalFocusManager.current
-        val keyboard = LocalSoftwareKeyboardController.current
-        val editingCompact = compact && WindowInsets.isImeVisible
-        val directory = transfer.uploadDirectory
-        val target = uploadTargetPath(directory.orEmpty(), transfer.uploadPath)
-        val enabled = connection.phase == Phase.CONNECTED && !status.running
-        fun upload() {
-            if (!enabled || target.isBlank() || directory == null) return
-            focus.clearFocus(force = true)
-            keyboard?.hide()
-            transfer.uploadPath = target
-            transfer.uploadUri = null
-            transfer.upload(context, session, uri, target, transfer.uploadName, transfer.uploadSize)
-        }
-        if (!editingCompact) {
-            SheetHeader(tr("上传文件"), onDismiss = ::dismiss)
-            UploadSourceCard(transfer.uploadName, transfer.uploadSize,
-                Modifier.padding(horizontal = 24.dp).padding(bottom = 16.dp))
-            Text(tr("上传到"), style = MaterialTheme.typography.sectionHeader,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp))
-        }
-        RemoteDirectoryPicker(session, directory, onDirectoryChange = { transfer.uploadDirectory = it },
-            modifier = Modifier.fillMaxWidth().weight(1f), compact = editingCompact)
-        Surface(shadowElevation = 4.dp, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-            val nameField: @Composable (Modifier) -> Unit = { modifier ->
-                OutlinedTextField(transfer.uploadPath, { transfer.uploadPath = it }, label = { Text(tr("文件名")) },
-                    singleLine = true, shape = MaterialTheme.shapes.medium,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focus.clearFocus(force = true); keyboard?.hide() }),
-                    modifier = modifier.testTag("upload-remote-path"))
-            }
-            val confirm: @Composable (Modifier) -> Unit = { modifier ->
-                Button(onClick = ::upload, enabled = enabled && directory != null && target.isNotBlank(),
-                    modifier = modifier.heightIn(min = 48.dp).testTag("upload-confirm")) {
-                    Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(tr("上传"))
-                }
-            }
-            if (compact) Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                nameField(Modifier.weight(1f))
-                confirm(Modifier)
-            } else Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 12.dp)) {
-                nameField(Modifier.fillMaxWidth())
-                Text(if (target.isBlank()) tr("请输入文件名") else trf("将保存为 %s · 不会覆盖同名文件", target),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = if (target.isBlank()) null else FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 6.dp, bottom = 12.dp, start = 4.dp).testTag("upload-target"))
-                confirm(Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
-
-/** The local file being sent: what it is matters more than where it will go. */
-@Composable
-private fun UploadSourceCard(name: String, size: Long, modifier: Modifier = Modifier) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.dialogPanel) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.size(48.dp)) {
-                Box(contentAlignment = Alignment.Center) { RemoteFileIcon(name, size = 28.dp) }
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("upload-source-name"))
-                Text(listOf(tr("本机文件"), formatRemoteSize(size)).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
 }
 
