@@ -239,7 +239,6 @@ private fun DownloadFilesSheet(session: TerminalConnection, enabled: Boolean, ac
                 },
             )
             !editingCompact && actions.unified && sheet.selected.isEmpty() -> UnifiedUploadIdleFooter(
-                currentPath = currentPath,
                 enabled = enabled && !transfer.resolvingDownloadDirectory,
                 onPickUpload = {
                     finishInput()
@@ -432,8 +431,7 @@ private fun LazyListScope.folderRows(sheet: DownloadSheetState, entries: List<Fo
 
 /** Ultra-clean single-CTA idle footer for the unified terminal files sheet: one button, zero download-folder clutter. */
 @Composable
-private fun UnifiedUploadIdleFooter(currentPath: String, enabled: Boolean, onPickUpload: () -> Unit) {
-    val folderLabel = uploadFolderLabel(currentPath).ifEmpty { tr("当前目录") }
+private fun UnifiedUploadIdleFooter(enabled: Boolean, onPickUpload: () -> Unit) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
         Button(
@@ -443,7 +441,7 @@ private fun UnifiedUploadIdleFooter(currentPath: String, enabled: Boolean, onPic
         ) {
             Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text(trf("上传文件到 %s", folderLabel), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(tr("上传文件"), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -470,7 +468,6 @@ private fun UploadConfirmFooter(
     val target = uploadTargetPath(currentPath, transfer.uploadPath)
     val conflict = hasUploadNameConflict(currentEntries, transfer.uploadPath)
     val canConfirm = enabled && target.isNotBlank() && !conflict
-    val folderLabel = uploadFolderLabel(currentPath).ifEmpty { tr("当前目录") }
     val sizeLabel = formatRemoteSize(transfer.uploadSize)
     val subtitleText = when {
         conflict -> tr("当前目录已有同名文件，请修改文件名")
@@ -579,7 +576,7 @@ private fun UploadConfirmFooter(
                 ) {
                     Icon(painterResource(R.drawable.ic_upload), contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(trf("上传到 %s", folderLabel), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(tr("上传文件"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
