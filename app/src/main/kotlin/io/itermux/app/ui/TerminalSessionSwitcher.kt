@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -326,10 +327,12 @@ private fun SessionPopoverList(
             val otherTitle by other.title.collectAsStateWithLifecycle()
             val otherName by other.name.collectAsStateWithLifecycle()
             val otherAgent by other.agentStatus.collectAsStateWithLifecycle()
+            val otherLastAgent by other.lastAgentStatus.collectAsStateWithLifecycle()
             val otherLaunched by other.launchedAgent.collectAsStateWithLifecycle()
             val otherVoiceUi by (voiceForSession(other.id)?.ui ?: idleVoice).collectAsStateWithLifecycle()
             val isCurrent = other.id == currentId
-            val glyphRes = (CodingAgent.fromCommand(otherAgent?.agent) ?: otherLaunched)?.iconRes ?: R.drawable.ic_commands
+            val agent = CodingAgent.fromCommand((otherAgent ?: otherLastAgent)?.agent) ?: otherLaunched
+            val glyphTint = if (isCurrent) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.78f)
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -357,12 +360,29 @@ private fun SessionPopoverList(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        painterResource(glyphRes),
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = if (isCurrent) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.75f),
-                    )
+                    Box(Modifier.widthIn(min = 18.dp).heightIn(min = 18.dp), contentAlignment = Alignment.Center) {
+                        if (agent != null) {
+                            Icon(
+                                painterResource(agent.iconRes),
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                                tint = glyphTint,
+                            )
+                        } else {
+                            Text(
+                                "\$_",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 14.sp,
+                                ),
+                                color = glyphTint,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(
                             other.titleForDisplay(otherTitle, otherName),
