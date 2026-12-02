@@ -222,7 +222,7 @@ class TerminalLayoutTest {
         shell("input keyevent 4")
         compose.waitUntil(8000) { ViewCompat.getRootWindowInsets(compose.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false }
         delay(500)
-        compose.onNodeWithTag("collapse-dock").performScrollTo()
+        compose.onNodeWithTag("session-switcher").performScrollTo()
         checkDock()
     }
 
@@ -314,7 +314,8 @@ class TerminalLayoutTest {
             restoreDockAfterOutsideTap()
             checkFileActions()
             checkDock()
-            compose.onNodeWithTag("collapse-dock").performClick()
+            compose.onNodeWithTag("terminal-menu").performClick()
+            compose.onNodeWithText("隐藏操作栏").performClick()
             compose.onNodeWithTag("terminal-dock").assertDoesNotExist()
             compose.onNodeWithTag("restore-dock").performClick()
             checkDock()

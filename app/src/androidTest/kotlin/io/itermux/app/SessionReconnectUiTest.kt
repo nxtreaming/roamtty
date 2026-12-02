@@ -102,7 +102,8 @@ class SessionReconnectUiTest {
             compose.onNodeWithTag("terminal-dock").assertIsDisplayed()
             compose.onNodeWithTag("restore-dock").assertDoesNotExist()
             compose.onNodeWithText(tr("取消固定操作栏")).assertDoesNotExist()
-            compose.onNodeWithTag("collapse-dock").performClick()
+            compose.onNodeWithTag("terminal-menu").performClick()
+            compose.onNodeWithText(tr("隐藏操作栏")).performClick()
             compose.onNodeWithTag("restore-dock").assertIsDisplayed()
         } finally {
             withContext(Dispatchers.Main) { service.close(original.id) }

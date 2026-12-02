@@ -84,4 +84,14 @@ class UploadTargetPathTest {
         )
         assertEquals(0.75f, transferProgressFraction(attachRunning)!!, 0.001f)
     }
+
+    @Test fun floatingDockHoldsThenFadesSmoothlyToZero() {
+        assertEquals(1f, floatingDockAlpha(1f), 0.001f)
+        assertEquals(1f, floatingDockAlpha(0.6f), 0.001f)
+        assertEquals(0.5f, floatingDockAlpha(0.3f), 0.001f)
+        assertTrue(floatingDockAlpha(0.45f) > floatingDockAlpha(0.3f))
+        assertTrue(floatingDockAlpha(0.3f) > floatingDockAlpha(0.15f))
+        assertEquals(0f, floatingDockAlpha(0f), 0.001f)
+        assertEquals(0f, floatingDockAlpha(-0.1f), 0.001f)
+    }
 }

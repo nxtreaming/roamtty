@@ -311,7 +311,8 @@ class E2eFeatureTest {
         click("common-command-echo E2E_HISTORY_$((40+2))")
         E2e.waitOutput(compose, session, "E2E_HISTORY_42")
         showDock()
-        click("collapse-dock")
+        click("terminal-menu")
+        clickText("隐藏操作栏")
         E2e.waitGone(compose, hasTestTag("terminal-dock"))
     }
 

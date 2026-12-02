@@ -196,7 +196,7 @@ class TerminalExtraKeysTest {
             assertEquals(0, historyView.topRow)
             compose.onNodeWithTag("terminal-dock").assertDoesNotExist()
             compose.onNodeWithTag("restore-dock").performClick()
-            compose.onNodeWithTag("collapse-dock").assertIsDisplayed()
+            compose.onNodeWithTag("session-switcher").assertIsDisplayed()
 
             compose.activityRule.scenario.onActivity {
                 it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE

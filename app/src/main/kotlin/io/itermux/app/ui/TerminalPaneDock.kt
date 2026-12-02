@@ -29,8 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -61,7 +59,7 @@ internal class DockActions(
     val onDesktop: (() -> Unit)?,
 )
 
-/** The terminal page's dock: collapse, sessions, the host's desktop, voice (for agy), files, common commands and the settings menu. */
+/** The terminal page's dock: sessions, the host's desktop, voice (for agy), files, attachments, common commands and the settings menu. */
 @Composable
 internal fun TerminalPaneDock(pane: TerminalPaneState, availableHeight: Dp, landscape: Boolean, imeVisible: Boolean,
     sessions: List<TerminalConnection>, phase: Phase, pip: TerminalPip, actions: DockActions,
@@ -80,7 +78,6 @@ internal fun TerminalPaneDock(pane: TerminalPaneState, availableHeight: Dp, land
     val connected = phase == Phase.CONNECTED
     TerminalDock(availableHeight, landscape, imeVisible,
         modifier = Modifier.onGloballyPositioned { pane.dockBounds = it.boundsInRoot() },
-        collapseControl = { DockCollapseButton(pane) },
         sessionControl = { sessionModifier ->
             SessionSwitcher(session, sessionTitle, phase, sessions, pane.sessionMenu, sessionModifier,
                 onExpand = { pane.hideKeyboard(); pane.sessionMenu = true }, onDismiss = pane::dismissDockMenus,
@@ -133,23 +130,6 @@ internal fun TerminalPaneDock(pane: TerminalPaneState, availableHeight: Dp, land
             }
             DockSettingsMenu(pane)
         })
-}
-
-/** Puts the dock away. A floating dock's button counts down the quiet spell before the dock goes on its own. */
-@Composable
-private fun DockCollapseButton(pane: TerminalPaneState) {
-    IconButton(onClick = pane::collapseDock, modifier = Modifier.testTag("collapse-dock")) {
-        val ring = MaterialTheme.colorScheme.primary
-        val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
-        Box(Modifier.size(32.dp).drawBehind {
-            if (pane.dockReserved || TerminalToolbox.dockHideMillis <= 0) return@drawBehind
-            val stroke = Stroke(2.dp.toPx())
-            drawCircle(track, style = stroke)
-            drawArc(ring, -90f, 360f * pane.dockCountdown.floatValue, false, style = stroke)
-        }, contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_close), contentDescription = tr("收起操作栏"), modifier = Modifier.size(20.dp))
-        }
-    }
 }
 
 /**
