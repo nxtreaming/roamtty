@@ -879,6 +879,7 @@ internal object EnglishText {
         "本次会话 Token" to "Session tokens",
         "累计 %s" to "Total %s",
         "累计 %s tokens" to "Total %s tokens",
+        "暂无用量" to "No usage yet",
         "缓存 %d%%" to "Cache %d%%",
         "输入" to "Input",
         "输出" to "Output",
