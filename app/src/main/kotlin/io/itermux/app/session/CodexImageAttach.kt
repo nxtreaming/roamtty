@@ -17,6 +17,7 @@ import java.util.UUID
 object CodexImageAttach {
     private val rasterImageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
     private val unsafeStemChars = Regex("[^A-Za-z0-9._-]+")
+    private val repeatedDots = Regex("\\.{2,}")
     private val unsafeExtChars = Regex("[^A-Za-z0-9]+")
 
     fun newRemotePngPath(): String = "/tmp/roamtty-img-${UUID.randomUUID()}.png"
@@ -31,7 +32,7 @@ object CodexImageAttach {
         val dot = raw.lastIndexOf('.')
         val rawStem = if (dot > 0) raw.substring(0, dot) else raw
         val rawExt = if (dot > 0 && dot < raw.lastIndex) raw.substring(dot + 1) else ""
-        val cleanStem = rawStem.replace(unsafeStemChars, "_").trim('_', '.', '-').take(40).ifEmpty { "file" }
+        val cleanStem = rawStem.replace(unsafeStemChars, "_").replace(repeatedDots, ".").trim('_', '.', '-').take(40).ifEmpty { "file" }
         val cleanExt = rawExt.replace(unsafeExtChars, "").take(12)
         val suffix = if (cleanExt.isNotEmpty()) ".$cleanExt" else ""
         return "/tmp/roamtty-file-$id-$cleanStem$suffix"

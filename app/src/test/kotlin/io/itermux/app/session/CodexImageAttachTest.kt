@@ -35,6 +35,10 @@ class CodexImageAttachTest {
         assertTrue(strippedDir.startsWith("/tmp/roamtty-file-") && strippedDir.endsWith("-crash.log"))
         assertFalse(strippedDir.contains(".."))
 
+        val doubleDots = CodexImageAttach.newRemoteAttachmentPath("report..final.pdf")
+        assertTrue(doubleDots.startsWith("/tmp/roamtty-file-") && doubleDots.endsWith("-report.final.pdf"))
+        assertFalse(doubleDots.contains(".."))
+
         val second = CodexImageAttach.newRemoteAttachmentPath("crash.log")
         assertTrue(strippedDir != second)
     }

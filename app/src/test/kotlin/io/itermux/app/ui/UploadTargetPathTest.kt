@@ -94,4 +94,24 @@ class UploadTargetPathTest {
         assertEquals(0f, floatingDockAlpha(0f), 0.001f)
         assertEquals(0f, floatingDockAlpha(-0.1f), 0.001f)
     }
+
+    @Test fun cancelledDownloadWithCleanupFailureStillOpensDetailsDialog() {
+        val ordinaryCancel = TransferStatus(running = false, result = "传输已取消", succeeded = false, cancelled = true, cleanupFailed = false)
+        assertFalse(transferNeedsDetailsDialog(ordinaryCancel))
+
+        val cleanupWarning = TransferStatus(
+            running = false,
+            result = "下载未完成，无法删除本地半成品，请在保存位置手动删除。",
+            succeeded = false,
+            cancelled = true,
+            cleanupFailed = true,
+        )
+        assertTrue(transferNeedsDetailsDialog(cleanupWarning))
+
+        val normalFailure = TransferStatus(running = false, result = "传输失败", succeeded = false, cancelled = false)
+        assertTrue(transferNeedsDetailsDialog(normalFailure))
+
+        val normalSuccess = TransferStatus(running = false, result = "传输完成", succeeded = true, cancelled = false)
+        assertFalse(transferNeedsDetailsDialog(normalSuccess))
+    }
 }

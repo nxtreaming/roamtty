@@ -137,16 +137,10 @@ internal fun FileTransferUi(session: TerminalConnection, action: FileAction?, on
     LaunchedEffect(attachmentsFinished, status.editorPaths) {
         if (attachmentsFinished) transfer.takeEditorPaths().takeIf { it.isNotEmpty() }?.let { onInsertPath?.invoke(it.joinToString(" ")) }
     }
-    val allInserted = status.imageTotal > 0 && status.images.size == status.imageTotal &&
-        status.images.all { it.outcome == ImageOutcome.INSERTED }
-
     // Non-blocking terminal transfer & attachment lifecycle:
-    // running -> compact top capsule; success/cancel -> morphs in place and fades quietly;
-    // failure (or attachment refused into editor) -> opens details dialog.
-    val needsDetailsDialog = when {
-        status.imageTotal > 0 -> attachmentsFinished && !status.cancelled && !allInserted
-        else -> !status.running && status.result != null && status.succeeded == false && !status.cancelled
-    }
+    // running -> compact top capsule; success/ordinary cancel -> morphs in place and fades quietly;
+    // failure, cleanup-failure warning on cancel, or attachment refused into editor -> opens persistent details dialog.
+    val needsDetailsDialog = transferNeedsDetailsDialog(status)
     LaunchedEffect(needsDetailsDialog) {
         if (needsDetailsDialog) transfer.statusDialogOpen = true
     }
@@ -271,7 +265,7 @@ private fun rememberTransferBannerState(status: TransferStatus, dialogOpen: Bool
             fraction = 1f,
             percentLabel = null,
         )
-        status.result != null && status.cancelled -> TransferBannerState(
+        status.result != null && status.cancelled && !status.cleanupFailed -> TransferBannerState(
             mode = TransferBannerMode.CANCELLED,
             runningIconRes = transferIconRes,
             title = tr("已取消"),
@@ -280,6 +274,16 @@ private fun rememberTransferBannerState(status: TransferStatus, dialogOpen: Bool
         )
         else -> null
     }
+}
+
+internal fun transferNeedsDetailsDialog(status: TransferStatus): Boolean {
+    if (status.running || status.result == null) return false
+    if (status.imageTotal > 0) {
+        val allInserted = status.images.size == status.imageTotal &&
+            status.images.all { it.outcome == ImageOutcome.INSERTED }
+        return !status.cancelled && !allInserted
+    }
+    return status.succeeded == false && (!status.cancelled || status.cleanupFailed)
 }
 
 private fun transferCompletionMessage(status: TransferStatus): String {

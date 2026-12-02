@@ -114,7 +114,8 @@ private fun DockFilesButton(
 ) {
     val isFileTransfer = status.imageTotal == 0
     val running = isFileTransfer && status.running
-    val failed = isFileTransfer && !status.running && status.result != null && status.succeeded == false && !status.cancelled
+    val failed = isFileTransfer && !status.running && status.result != null &&
+        status.succeeded == false && (!status.cancelled || status.cleanupFailed)
     val doneFlash = rememberDoneFlash(running, isFileTransfer && status.succeeded == true, status.result)
 
     DockTransferActionButton(

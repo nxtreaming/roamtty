@@ -26,6 +26,8 @@ internal data class TransferStatus(val name: String = "", val bytes: Long = 0,
     val downloads: List<DownloadItem> = emptyList(), val bytesPerSecond: Double = 0.0,
     /** Attachments in an insert batch (0 for any other transfer) and the outcome of each one finished so far. */
     val imageTotal: Int = 0, val images: List<ImageInsert> = emptyList(), val cancelled: Boolean = false,
+    /** True when a failed/cancelled download left behind a partial local file that could not be deleted. */
+    val cleanupFailed: Boolean = false,
     /** True when every attachment in the batch was normalized as an image (drives image vs attachment wording). */
     val attachAllImages: Boolean = true,
     /** Uploaded paths the prompt refused, waiting for the terminal's editor to take them. */
@@ -227,16 +229,17 @@ class FileTransferController(private val scope: CoroutineScope) {
                         succeeded = it.downloads.none { file -> file.phase != DownloadPhase.COMPLETE })
                 }
             } catch (e: CancellationException) {
-                val message = if (e.suppressed.any { it is IncompleteDownload })
+                val cleanupFailed = e.suppressed.any { it is IncompleteDownload }
+                val message = if (cleanupFailed)
                     tr("下载未完成，无法删除本地半成品，请在保存位置手动删除。") else tr("传输已取消")
-                mutableStatus.update { it.copy(result = message, succeeded = false, cancelled = true) }
+                mutableStatus.update { it.copy(result = message, succeeded = false, cancelled = true, cleanupFailed = cleanupFailed) }
             } catch (e: Exception) {
                 val message = when (e) {
                     is IncompleteDownload -> tr("下载未完成，无法删除本地半成品，请在保存位置手动删除。")
                     is FileAlreadyExistsException -> trf("远端文件已存在：%s", e.file ?: uploadPath)
                     else -> trf("传输失败：%s", tr(e.message ?: "请检查路径和 SFTP 服务"))
                 }
-                mutableStatus.update { it.copy(result = message, succeeded = false) }
+                mutableStatus.update { it.copy(result = message, succeeded = false, cleanupFailed = e is IncompleteDownload) }
             } finally {
                 mutableStatus.update { it.copy(bytes = latestBytes ?: it.bytes, running = false, bytesPerSecond = 0.0) }
                 job = null
