@@ -92,10 +92,10 @@ internal fun SessionRow(session: TerminalConnection, onClick: () -> Unit, onClos
             onLongClick = { ui.menu = true }, onClick = onClick)
         .testTag("$tagPrefix-${session.id}")) {
         if (divider) Box(Modifier.padding(start = 14.dp).fillMaxWidth().height(1.dp).background(colors.onSurface.copy(alpha = 0.07f)))
-        val showUsageFooter = card.showUsageFooter
+        val showUsageFooter = shouldShowSessionUsageFooter(card.kind, compact, card.usage)
         Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {
             if (compact) CompactCardBody(card, desktop, voice) else AgentCardBody(card, ui, onClick, desktop, voice)
-            if (showUsageFooter) SessionUsageFooter(card.usage!!, card.fade)
+            if (showUsageFooter) SessionUsageFooter(card.usage, card.fade)
         }
         if (ui.replying || ui.failure != null) Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
             if (ui.replying) FollowUpField(ui.draft, { ui.draft = it }, card.kind, ui.sending, tagPrefix, session.id) {
@@ -139,9 +139,19 @@ private class SessionCard(
     val waiting = status?.state == AgentStatus.State.WAITING
     val idle = status?.state == AgentStatus.State.IDLE
     val fade = Modifier.alpha(if (offline) OFFLINE_ALPHA else 1f)
-    val showUsageFooter = usage != null && (usage.contextPercent != null || usage.sessionTotalTokens > 0L)
     fun tag(part: String) = "$tagPrefix-$part-${session.id}"
 }
+
+/**
+ * Full AI agent cards always keep the usage footer and bottom progress rail so newly created sessions without usage
+ * telemetry match the height and rhythm of active cards; compact cards only show it when usage data is already present.
+ */
+internal fun shouldShowSessionUsageFooter(
+    kind: CodingAgent?,
+    compact: Boolean,
+    usage: AgentSessionUsage?,
+): Boolean = (!compact && kind != null) ||
+    (usage != null && (usage.contextPercent != null || usage.sessionTotalTokens > 0L))
 
 @Composable
 private fun sessionCard(session: TerminalConnection, tagPrefix: String, hostOffline: Boolean): SessionCard {

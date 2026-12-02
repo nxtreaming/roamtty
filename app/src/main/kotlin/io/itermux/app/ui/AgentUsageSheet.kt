@@ -54,18 +54,18 @@ internal fun quotaRemainingColor(remainingPercent: Int): Color = when {
     else -> StatusColors.success
 }
 
-/** Quiet single-line monospace footer above the 2dp bottom progress bar on an AI Agent session card (Option B1). */
+/** Quiet single-line monospace footer above the 2.5dp bottom progress bar on an AI Agent session card (Option B1). */
 @Composable
-internal fun SessionUsageFooter(usage: AgentSessionUsage, modifier: Modifier = Modifier) {
+internal fun SessionUsageFooter(usage: AgentSessionUsage?, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
-    val pct = usage.contextPercent
-    val used = usage.contextUsed
-    val limit = usage.contextLimit?.takeIf { it > 0 }
-    val total = usage.sessionTotalTokens
+    val pct = usage?.contextPercent
+    val used = usage?.contextUsed
+    val limit = usage?.contextLimit?.takeIf { it > 0 }
+    val total = usage?.sessionTotalTokens ?: 0L
     val hasCtx = used != null && limit != null
-    if (!hasCtx && total <= 0L) return
+    val muted = colors.onSurfaceVariant.copy(alpha = 0.48f)
     val pctColor = when {
-        pct == null -> colors.onSurfaceVariant.copy(alpha = 0.84f)
+        pct == null -> muted
         pct >= 90 -> StatusColors.danger
         pct >= 75 -> StatusColors.warning
         else -> colors.onSurfaceVariant.copy(alpha = 0.84f)
@@ -92,7 +92,7 @@ internal fun SessionUsageFooter(usage: AgentSessionUsage, modifier: Modifier = M
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
+                } else if (total > 0L) {
                     Text(
                         trf("累计 %s tokens", formatTokens(total)),
                         fontSize = 10.5.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace,
@@ -100,39 +100,44 @@ internal fun SessionUsageFooter(usage: AgentSessionUsage, modifier: Modifier = M
                         color = colors.onSurfaceVariant.copy(alpha = 0.68f), maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                } else {
+                    Text(
+                        tr("暂无用量"),
+                        fontSize = 10.5.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        color = muted, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-            if (pct != null) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "$pct%",
-                    fontSize = 10.5.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.SemiBold,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    color = pctColor, maxLines = 1,
-                )
-            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                pct?.let { "$it%" } ?: "--",
+                fontSize = 10.5.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace,
+                fontWeight = if (pct != null) FontWeight.SemiBold else FontWeight.Medium,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                color = pctColor, maxLines = 1,
+            )
         }
-        if (pct != null) {
-            Spacer(Modifier.height(5.dp))
-            SessionContextBottomBar(pct)
-        }
+        Spacer(Modifier.height(5.dp))
+        SessionContextBottomBar(pct)
     }
 }
 
 /** Crisp 2.5dp rounded capsule context progress bar aligned to the card's inner width (Option B1). */
 @Composable
-internal fun SessionContextBottomBar(percent: Int, modifier: Modifier = Modifier) {
+internal fun SessionContextBottomBar(percent: Int?, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val track = colors.onSurface.copy(alpha = 0.06f)
+    val pct = percent?.coerceIn(0, 100) ?: 0
     val fill = when {
-        percent >= 90 -> StatusColors.danger
-        percent >= 75 -> StatusColors.warning.copy(alpha = 0.90f)
+        pct >= 90 -> StatusColors.danger
+        pct >= 75 -> StatusColors.warning.copy(alpha = 0.90f)
         else -> colors.onSurfaceVariant.copy(alpha = 0.42f)
     }
-    val fraction = percent.coerceIn(0, 100) / 100f
+    val fraction = pct / 100f
     BoxWithConstraints(modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape).background(track).testTag("session-context-bar")) {
-        if (percent > 0) {
+        if (pct > 0) {
             val fillWidth = (maxWidth * fraction).coerceAtLeast(3.dp).coerceAtMost(maxWidth)
             Box(Modifier.width(fillWidth).fillMaxHeight().clip(CircleShape).background(fill))
         }
