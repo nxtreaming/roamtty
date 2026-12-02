@@ -425,6 +425,7 @@ internal object EnglishText {
         "发送" to "Send",
         "取消" to "Cancel",
         "关闭当前会话" to "Close session",
+        "活动会话" to "Active sessions",
         "断开当前会话" to "Detach session",
         "断开" to "Detach",
         "重启当前会话" to "Restart session",

@@ -392,7 +392,7 @@ class TerminalLayoutTest {
             assertEquals(Phase.CONNECTED, session.state.value.phase)
             compose.onNodeWithTag("session-switcher").performClick()
             // The host is never saved, so leaving for its detail page falls back to the host list.
-            compose.onNodeWithText("返回主机详情").performClick()
+            compose.onNodeWithTag("session-host-detail").performClick()
             // Landscape pages keep the system bars hidden, so wait for the home page itself, then show its hosts.
             compose.waitUntil(8000) { compose.onAllNodesWithTag("home-tab-hosts").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("home-tab-hosts").performClick()

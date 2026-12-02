@@ -49,8 +49,8 @@ class SessionMenuUiTest {
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("restore-dock").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("restore-dock").performClick()
             compose.onNodeWithTag("session-switcher").performClick()
-            compose.onNodeWithText(tr("返回主机详情")).assertIsDisplayed()
-            compose.onNodeWithText(tr("关闭当前会话")).assertIsDisplayed()
+            compose.onNodeWithTag("session-host-detail").assertIsDisplayed()
+            compose.onNodeWithTag("close-session").assertIsDisplayed()
             compose.onNodeWithText(tr("返回主机列表")).assertDoesNotExist()
             compose.onNodeWithText(tr("修改会话标题")).assertDoesNotExist()
             compose.onNodeWithText(tr("新会话")).assertDoesNotExist()
